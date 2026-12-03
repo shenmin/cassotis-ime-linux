@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.11.0
+
+- Complete unfinished syllables using preceding text and optionally remember repeated continuations on this device. Shift with the completion key accepts only the next word. Hints that duplicate Space are hidden without changing what Tab commits.
+- Type email addresses and URLs in Chinese mode, preserving case, digits and punctuation; Tab can complete a domain or suffix.
+- Rerank dictionary completions using prefix evidence, preserve typed readings when generating phrases, and make common two-syllable alternatives accessible without losing single characters when paging.
+- Preserve the text on the current line when correcting Pinyin after a Chinese paragraph break.
+- Update the simplified and traditional Pinyin dictionaries. The shared character model is unchanged; the two completion decision trees are updated.
+
 ## 2.10.0 - 2026-11-25
 
 - Add optional Wubi 86 and full-Pinyin mixed input for simplified Chinese.

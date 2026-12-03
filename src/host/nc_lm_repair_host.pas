@@ -110,6 +110,8 @@ type
             out corrected_text, aligned_pinyin: string; out gain: Single): Integer;
     end;
 
+function nc_repair_paragraph_tail(const text: UnicodeString; const max_units: Integer): UnicodeString;
+
 implementation
 
 uses fpjson, Character, Math, nc_model_assets, nc_char_lm_host, nc_char_lm;
@@ -126,6 +128,19 @@ const
     c_lm_repair_min_gain = 1.0;
     // The dictionary path check accepts any segmentation, as for local repair.
     c_lm_repair_word_ratio = 0.01;
+
+function nc_repair_paragraph_tail(const text: UnicodeString; const max_units: Integer): UnicodeString;
+var offset: Integer;
+begin
+    if max_units <= 0 then Exit('');
+    offset := Length(text);
+    // SysUtils.LastDelimiter returns a UTF-8 byte offset on FPC 3.2.2.
+    while (offset > 0) and (text[offset] <> #13) and (text[offset] <> #10) do Dec(offset);
+    Result := Trim(Copy(text, offset + 1, MaxInt));
+    if Length(Result) > max_units then
+        Result := Copy(Result, Length(Result) - max_units + 1, max_units);
+    if (Result <> '') and TCharacter.IsLowSurrogate(Result[1]) then Delete(Result, 1, 1);
+end;
 
 constructor TncLmRepairLoader.Create(const owner: TncLmRepairHost);
 begin
@@ -385,17 +400,7 @@ begin
         if TCharacter.IsSurrogate(draft_text[i]) then Exit;
     if not align(query_text, draft_text, syllables) then Exit;
     // Training contexts are the text before the span in its paragraph.
-    prefix := '';
-    if m_context_chars > 0 then
-    begin
-        prefix := preceding_text;
-        i := LastDelimiter(#10#13, prefix);
-        if i > 0 then prefix := Copy(prefix, i + 1, MaxInt);
-        prefix := Trim(prefix);
-        if Length(prefix) > m_context_chars then
-            prefix := Copy(prefix, Length(prefix) - m_context_chars + 1, MaxInt);
-        if (prefix <> '') and TCharacter.IsLowSurrogate(prefix[1]) then Delete(prefix, 1, 1);
-    end;
+    prefix := nc_repair_paragraph_tail(preceding_text, m_context_chars);
     context := prefix + TCharacter.ConvertFromUtf32(m_sep);
     SetLength(offsets, Length(syllables) + 1);
     SetLength(allowed, 0);

@@ -103,6 +103,7 @@ bool statesEqual(const CassotisEngineState &left,
            left.pinyin_scheme == right.pinyin_scheme &&
            left.wubi_mixed == right.wubi_mixed &&
            left.wubi_context_order == right.wubi_context_order &&
+           left.tab_memory == right.tab_memory &&
            left.fuzzy_pinyin_enabled == right.fuzzy_pinyin_enabled &&
            left.fuzzy_pinyin_rules == right.fuzzy_pinyin_rules &&
            left.full_width_mode == right.full_width_mode &&
@@ -415,6 +416,9 @@ bool CassotisFcitxState::ensureContext() {
 
 bool CassotisFcitxState::synchronizeContext() {
     GError *error = nullptr;
+    if (CassotisFcitxEngine::isSensitive(inputContext_)) {
+        cacheSurrounding("", 0);
+    }
     if (!ensureContext()) {
         return false;
     }
@@ -474,6 +478,9 @@ void CassotisFcitxState::cacheSurrounding(const std::string &source,
 }
 
 void CassotisFcitxState::refreshSurrounding() {
+    if (CassotisFcitxEngine::isSensitive(inputContext_)) {
+        return;
+    }
     const auto &surrounding = inputContext_->surroundingText();
     if (!surrounding.isValid()) {
         return;
@@ -715,8 +722,7 @@ void CassotisFcitxState::selectCandidate(std::size_t globalIndex) {
         return;
     }
     if (selectionKind_ == CASSOTIS_SELECTION_UNLABELLED) {
-        if (globalIndex == 0)
-            processKey(CASSOTIS_KEY_SPACE, 0, 0, false, false, "");
+        processKey(CASSOTIS_KEY_SELECT_UNLABELLED_ROW, 0, static_cast<guint32>(globalIndex), false, false, "");
         return;
     }
     const char selection = cassotis_candidate_selection_key(selectionKind_, globalIndex);

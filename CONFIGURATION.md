@@ -122,6 +122,8 @@ completion supports either `Tab` or the backtick key. `Tab` cannot be assigned
 to both paging and completion; the settings application resolves that conflict
 before applying the state.
 
+Hold Shift with the completion key to take only the next word instead of the whole hint. **Typing memory** can suggest how you usually continue a phrase. A sequence typed once stays in session memory; only repeated sequences are stored locally. Turning the option off stops both collection and suggestions from that memory. Switching it off does not delete saved counts. Clearing the user dictionary removes them along with other learned data.
+
 After at least two complete syllables, dictionary and reliable transition
 evidence can offer an immediate completion. The local language model may rerank
 or extend it in the background; insufficient-confidence predictions stay hidden.

@@ -158,6 +158,9 @@ zero; selecting an empty raw slot is invalid. It is not a numbered Chinese
 candidate and does not alter Chinese selection indexes or deletion permissions.
 The adapter submits special-key ordinal 48 to select and commit raw input;
 the service validates the context, generation and current raw slot before use.
+For unlabelled rows, ordinal 49 carries a zero-based visible row in the scan-code
+field (empty text, no modifiers). It selects that row before committing with
+Space; this keeps literal digits available while typing an address.
 Engine and adapters must be upgraded
 together and restarted; older decoders reject new flags rather than treating
 numeric-conversion input as candidate-selection keys.
@@ -189,9 +192,9 @@ ends polling, whether the model accepted a completion or abstained. Adapters
 use a bounded polling interval and discard the request after focus loss,
 context reset, generation change, timeout, or transport failure.
 
-## Engine State Schema 11
+## Engine State Schema 12
 
-The current state payload is schema 11:
+The current state payload is schema 12:
 
 | Order | Type | Field |
 | ---: | --- | --- |
@@ -210,6 +213,7 @@ The current state payload is schema 11:
 | 13 | `u8` | Second/third selection: 0 off, 1 semicolon/apostrophe, 2 minus/equal, 3 brackets, 4 comma/period |
 | 14 | `u8` | First/last character: 0 off, 1 brackets, 2 minus/equal, 3 comma/period, 4 semicolon/apostrophe |
 | 15 | `u8` | Bit 0: mixed Wubi 86/full Pinyin; bit 1: Wubi context order. Other bits reserved. |
+| 16 | `u8` | Learn and offer repeated continuations (0 off, 1 on). Earlier schemas default to on. |
 
 One shortcut is `u16 key_code`, `u8` Shift/Ctrl/Alt mask, and a `u8 disabled`
 boolean (0 or 1). A disabled shortcut retains its validated chord but neither

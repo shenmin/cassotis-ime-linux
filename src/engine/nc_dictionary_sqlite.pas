@@ -24,6 +24,8 @@ uses
     nc_fuzzy_pinyin,
     nc_pinyin_parser,
     nc_exact_component_sort,
+    nc_long_ablation,
+    nc_typed_memory,
     nc_sqlite;
 
 type
@@ -43,6 +45,13 @@ type
     TncRecentChoiceTimes = record
         last_used: Int64;
         previous_used: Int64;
+    end;
+
+    // A text's readings in the base dictionary, the heaviest first, with the
+    // heaviest weight of each.
+    TncTextReadings = record
+        readings: TArray<string>;
+        weights: TArray<Integer>;
     end;
 
     TncSqliteDictionary = class(TncDictionaryProvider)
@@ -159,6 +168,11 @@ type
         m_mixed_abbreviation_cache: TDictionary<string, TncCandidateList>;
         m_word_completion_cache: TDictionary<string, TncOneKeyCompletionList>;
         m_next_character_cache: TDictionary<string, TArray<string>>;
+        // lookup_syllable_prefix_chars: a character and its syllable alternate.
+        m_syllable_prefix_cache: TDictionary<string, TArray<string>>;
+        // What the user typed before, shared by every session of the process
+        // (not owned), and the learned runs until its table is pruned.
+        m_typed_memory: TncTypedMemory;
         m_lookup_result_cache_order: TncStringQueue;
         m_exact_lookup_result_cache: TDictionary<string, TncCandidateList>;
         m_exact_lookup_result_cache_order: TncStringQueue;
@@ -198,6 +212,7 @@ type
         m_conversation_frequency_missing: Boolean;
         m_stmt_conversation_frequency: Psqlite3_stmt;
         m_single_char_readings_cache: TDictionary<string, TArray<string>>;
+        m_text_readings_cache: TDictionary<string, TncTextReadings>;
         m_explicit_user_entry_cache: TDictionary<string, Boolean>;
         m_literal_user_entry_cache: TDictionary<string, Boolean>;
         m_admin_place_longer_prefix_cache: TDictionary<string, TArray<string>>;
@@ -220,6 +235,7 @@ type
         function user_storage_text(const table_name, pinyin, text: string): string;
         function variant_char(const simplified, traditional: Word): string; inline;
         function ensure_open: Boolean;
+        function typed_memory: TncTypedMemory;
         function open_internal(const defer_optional_model_loads: Boolean): Boolean;
         procedure open_user_connection;
         function get_module_dir: string;
@@ -415,6 +431,11 @@ type
         function get_single_char_readings(const text_unit: string): TArray<string>; override;
         function lookup_key_single_chars(const pinyin: string;
             out results: TncCandidateList): Boolean; override;
+        function lookup_syllable_prefix_chars(const letters: string; const limit: Integer;
+            out chars, syllables: TArray<string>): Boolean; override;
+        procedure learn_typed_run(const run: string; const new_from: Integer); override;
+        function lookup_typed_continuation(const typed, allowed_first: string;
+            out suffix: string; out anchor_chars, support, total: Integer): Boolean; override;
         function is_low_evidence_admin_place_alias_user_entry(const pinyin: string;
             const text: string; const latest_choice_text: string = '';
             const user_weight: Integer = -1; const commit_count: Integer = -1): Boolean; override;
@@ -489,6 +510,12 @@ type
             out removed: Integer): Boolean; override;
         function get_word_frequency_score(const text: string): Integer; override;
         function get_conversation_frequency_score(const text: string): Integer; override;
+        function text_rereads_typed_syllables(const text: string;
+            const typed: TArray<string>): Boolean; override;
+        function text_misreads_typed_syllables(const text: string;
+            const typed: TArray<string>; const parts: TArray<Integer>): Boolean; override;
+        function get_text_readings(const text: string): TArray<string>;
+        function get_text_readings_weighted(const text: string): TncTextReadings;
         function get_candidate_penalty(const pinyin: string; const text: string): Integer; override;
         function get_last_lookup_debug_hint: string;
         property db_path: string read m_base_db_path;
@@ -518,6 +545,8 @@ begin
         Result := Copy(value, 1, Length(prefix)) = prefix;
     end;
 end;
+
+{$I nc_char_alone_scores.inc}
 
 var
     g_user_data_generation: Integer;
@@ -776,6 +805,13 @@ const
         ');' + sLineBreak +
         sLineBreak +
         'CREATE INDEX IF NOT EXISTS idx_dict_user_penalty_pinyin ON dict_user_penalty(pinyin);' + sLineBreak +
+        sLineBreak +
+        'CREATE TABLE IF NOT EXISTS dict_user_typed_gram (' + sLineBreak +
+        '    text TEXT NOT NULL PRIMARY KEY,' + sLineBreak +
+        '    count INTEGER DEFAULT 0,' + sLineBreak +
+        '    followed INTEGER DEFAULT 0,' + sLineBreak +
+        '    last_used INTEGER DEFAULT 0' + sLineBreak +
+        ') WITHOUT ROWID;' + sLineBreak +
         sLineBreak +
         'CREATE TABLE IF NOT EXISTS dict_user_bigram (' + sLineBreak +
         '    left_text TEXT NOT NULL,' + sLineBreak +
@@ -2769,6 +2805,7 @@ begin
     m_mixed_abbreviation_cache := TDictionary<string, TncCandidateList>.Create;
     m_word_completion_cache := TDictionary<string, TncOneKeyCompletionList>.Create;
     m_next_character_cache := TDictionary<string, TArray<string>>.Create;
+    m_syllable_prefix_cache := TDictionary<string, TArray<string>>.Create;
     m_lookup_result_cache_order := TncStringQueue.Create;
     m_exact_lookup_result_cache := TDictionary<string, TncCandidateList>.Create;
     m_exact_lookup_result_cache_order := TncStringQueue.Create;
@@ -2803,6 +2840,7 @@ begin
     m_conversation_frequency_missing := False;
     m_stmt_conversation_frequency := nil;
     m_single_char_readings_cache := TDictionary<string, TArray<string>>.Create;
+    m_text_readings_cache := TDictionary<string, TncTextReadings>.Create;
     m_explicit_user_entry_cache := TDictionary<string, Boolean>.Create;
     m_literal_user_entry_cache := TDictionary<string, Boolean>.Create;
     m_admin_place_longer_prefix_cache :=
@@ -3027,6 +3065,11 @@ begin
         m_next_character_cache.Free;
         m_next_character_cache := nil;
     end;
+    if m_syllable_prefix_cache <> nil then
+    begin
+        m_syllable_prefix_cache.Free;
+        m_syllable_prefix_cache := nil;
+    end;
     if m_lookup_result_cache_order <> nil then
     begin
         m_lookup_result_cache_order.Free;
@@ -3111,6 +3154,7 @@ begin
         m_single_char_readings_cache.Free;
         m_single_char_readings_cache := nil;
     end;
+    FreeAndNil(m_text_readings_cache);
     if m_explicit_user_entry_cache <> nil then
     begin
         m_explicit_user_entry_cache.Free;
@@ -4612,6 +4656,35 @@ var
         Result := Length(candidate_syllables) > Length(prefix_syllables);
     end;
 
+    // A transition row's path is cut from corpus text, and the cut can read a
+    // typed character otherwise than typed: 就得|到了 under jiudei, which the
+    // text reads as 就|得到|了. The characters typed are those whose syllables
+    // (one a character in the row's reading) spell the typed keys.
+    function transition_rereads_typed_keys(const candidate_pinyin,
+        candidate_text: string): Boolean;
+    var
+        syllables, typed: TArray<string>;
+        spelled: string;
+        syllable_idx: Integer;
+    begin
+        Result := False;
+        syllables := candidate_pinyin.Split([''''], TStringSplitOptions.ExcludeEmpty);
+        if Length(syllables) <> Length(candidate_text) then
+            Exit;
+        spelled := '';
+        typed := nil;
+        for syllable_idx := 0 to High(syllables) do
+        begin
+            if Length(spelled) + Length(syllables[syllable_idx]) > Length(compact_prefix) then
+                Break;
+            spelled := spelled + LowerCase(syllables[syllable_idx]);
+            typed := typed + [LowerCase(syllables[syllable_idx])];
+        end;
+        if (typed = nil) or not SameText(spelled, Copy(compact_prefix, 1, Length(spelled))) then
+            Exit;
+        Result := text_rereads_typed_syllables(candidate_text, typed);
+    end;
+
     function transition_prefix_is_exact_boundary(
         const candidate_path: string): Boolean;
     var
@@ -5216,6 +5289,11 @@ var
                         m_base_connection.ColumnText(stmt, 1));
                     candidate_path := m_base_connection.ColumnText(stmt, 2);
                     evidence := m_base_connection.ColumnInt(stmt, 3);
+                    if transition_rereads_typed_keys(candidate_pinyin, candidate_text) then
+                    begin
+                        step_result := m_base_connection.step(stmt);
+                        Continue;
+                    end;
                     consider_candidate(transition_items, candidate_pinyin,
                         candidate_text, evidence, okcs_transition,
                         candidate_path,
@@ -7283,6 +7361,18 @@ begin
     if not connection.exec(
         'CREATE INDEX IF NOT EXISTS idx_dict_user_long_completion_feedback_anchor ' +
         'ON dict_user_long_completion_feedback(anchor_path, accept_count DESC, last_used DESC);') then
+    begin
+        Result := False;
+        Exit;
+    end;
+
+    if not connection.exec(
+        'CREATE TABLE IF NOT EXISTS dict_user_typed_gram (' +
+        'text TEXT NOT NULL PRIMARY KEY,' +
+        'count INTEGER DEFAULT 0,' +
+        'followed INTEGER DEFAULT 0,' +
+        'last_used INTEGER DEFAULT 0' +
+        ') WITHOUT ROWID;') then
     begin
         Result := False;
         Exit;
@@ -11964,6 +12054,10 @@ begin
     begin
         m_next_character_cache.Clear;
     end;
+    if m_syllable_prefix_cache <> nil then
+    begin
+        m_syllable_prefix_cache.Clear;
+    end;
     if m_lookup_result_cache_order <> nil then
     begin
         m_lookup_result_cache_order.Clear;
@@ -12037,6 +12131,8 @@ begin
     begin
         m_single_char_readings_cache.Clear;
     end;
+    if m_text_readings_cache <> nil then
+        m_text_readings_cache.Clear;
     if m_explicit_user_entry_cache <> nil then
     begin
         m_explicit_user_entry_cache.Clear;
@@ -16140,6 +16236,230 @@ begin
     Result := Length(results) > 0;
 end;
 
+type
+    TncSyllablePrefixEntry = record
+        text, syllable: string;
+        weight: Integer;
+    end;
+
+function compare_syllable_prefix_entries(constref left, right: TncSyllablePrefixEntry): Integer;
+begin
+    Result := right.weight - left.weight;
+    if Result = 0 then Result := CompareStr(left.text, right.text);
+end;
+
+function TncSqliteDictionary.lookup_syllable_prefix_chars(const letters: string;
+    const limit: Integer; out chars, syllables: TArray<string>): Boolean;
+const
+    // A syllable's heaviest characters; the rest are too rare to be what a
+    // sentence goes on with.
+    c_per_syllable = 24;
+    select_sql = 'SELECT text, weight FROM dict_base WHERE pinyin = ?1 ' +
+        'AND length(text) = 1 ORDER BY weight DESC, text ASC LIMIT ?2';
+var
+    key, cache_key, syllable: string;
+    cached: TArray<string>;
+    entries: TList<TncSyllablePrefixEntry>;
+    entry: TncSyllablePrefixEntry;
+    seen: TDictionary<string, Integer>;
+    stmt: Psqlite3_stmt;
+    idx, at: Integer;
+begin
+    SetLength(chars, 0);
+    SetLength(syllables, 0);
+    Result := False;
+    key := LowerCase(Trim(letters));
+    if (key = '') or (limit <= 0) or (not m_base_ready) or (m_base_connection = nil) then
+        Exit;
+    cache_key := key + #1 + IntToStr(limit);
+    if (m_syllable_prefix_cache <> nil) and
+        m_syllable_prefix_cache.TryGetValue(cache_key, cached) then
+    begin
+        SetLength(chars, Length(cached) div 2);
+        SetLength(syllables, Length(cached) div 2);
+        for idx := 0 to High(chars) do
+        begin
+            chars[idx] := cached[2 * idx];
+            syllables[idx] := cached[2 * idx + 1];
+        end;
+        Exit(Length(chars) > 0);
+    end;
+    entries := TList<TncSyllablePrefixEntry>.Create;
+    seen := TDictionary<string, Integer>.Create;
+    try
+        for syllable in nc_canonical_pinyin_syllables_starting_with(key) do
+        begin
+            stmt := nil;
+            try
+                if m_base_connection.prepare(select_sql, stmt) and
+                    m_base_connection.BindText(stmt, 1, syllable) and
+                    m_base_connection.BindInt(stmt, 2, c_per_syllable) then
+                    while m_base_connection.step(stmt) = SQLITE_ROW do
+                    begin
+                        entry.text := m_base_connection.ColumnText(stmt, 0);
+                        entry.syllable := syllable;
+                        entry.weight := m_base_connection.ColumnInt(stmt, 1);
+                        // One UTF-16 unit: a surrogate pair is no everyday character.
+                        if Length(entry.text) <> 1 then
+                            Continue;
+                        // A character of two such readings keeps the heavier.
+                        if seen.TryGetValue(entry.text, at) then
+                        begin
+                            if entries[at].weight < entry.weight then
+                                entries[at] := entry;
+                        end
+                        else
+                        begin
+                            seen.Add(entry.text, entries.Count);
+                            entries.Add(entry);
+                        end;
+                    end;
+            finally
+                if stmt <> nil then
+                    m_base_connection.finalize(stmt);
+            end;
+        end;
+        entries.Sort(TComparer<TncSyllablePrefixEntry>.Construct(compare_syllable_prefix_entries));
+        SetLength(chars, Min(limit, entries.Count));
+        SetLength(syllables, Length(chars));
+        SetLength(cached, 2 * Length(chars));
+        for idx := 0 to High(chars) do
+        begin
+            chars[idx] := entries[idx].text;
+            syllables[idx] := entries[idx].syllable;
+            cached[2 * idx] := chars[idx];
+            cached[2 * idx + 1] := syllables[idx];
+        end;
+    finally
+        seen.Free;
+        entries.Free;
+    end;
+    if m_syllable_prefix_cache <> nil then
+    begin
+        if m_syllable_prefix_cache.Count >= 2048 then
+            m_syllable_prefix_cache.Clear;
+        m_syllable_prefix_cache.AddOrSetValue(cache_key, cached);
+    end;
+    Result := Length(chars) > 0;
+end;
+
+// What the user typed before, read from its table the first time.
+function TncSqliteDictionary.typed_memory: TncTypedMemory;
+const
+    select_sql = 'SELECT text, count, followed, last_used FROM dict_user_typed_gram ' +
+        'ORDER BY last_used DESC, count DESC LIMIT ?1';
+var
+    stmt: Psqlite3_stmt;
+    rows: TList<TncTypedGram>;
+    item: TncTypedGram;
+begin
+    Result := nil;
+    if (m_user_db_path = '') or (not ensure_open) or (not m_user_ready) or
+        (m_user_connection = nil) then
+        Exit;
+    if m_typed_memory = nil then
+        m_typed_memory := nc_typed_memory_for(m_user_db_path);
+    Result := m_typed_memory;
+    if Result.loaded then
+        Exit;
+    rows := TList<TncTypedGram>.Create;
+    stmt := nil;
+    try
+        if m_user_connection.prepare(select_sql, stmt) and
+            m_user_connection.BindInt(stmt, 1, c_typed_gram_limit) then
+            while m_user_connection.step(stmt) = SQLITE_ROW do
+            begin
+                item.text := m_user_connection.ColumnText(stmt, 0);
+                item.count := m_user_connection.ColumnInt(stmt, 1);
+                item.followed := m_user_connection.ColumnInt(stmt, 2);
+                item.last_used := m_user_connection.ColumnInt64(stmt, 3);
+                rows.Add(item);
+            end;
+        Result.load(rows.ToArray);
+    finally
+        if stmt <> nil then
+            m_user_connection.finalize(stmt);
+        rows.Free;
+    end;
+end;
+
+procedure TncSqliteDictionary.learn_typed_run(const run: string; const new_from: Integer);
+const
+    upsert_sql = 'INSERT OR REPLACE INTO dict_user_typed_gram(text, count, followed, last_used) ' +
+        'VALUES (?1, ?2, ?3, ?4)';
+    prune_sql = 'DELETE FROM dict_user_typed_gram WHERE text NOT IN (' +
+        'SELECT text FROM dict_user_typed_gram ORDER BY last_used DESC, count DESC LIMIT ?1)';
+var
+    memory: TncTypedMemory;
+    changed: TArray<TncTypedGram>;
+    item: TncTypedGram;
+    stmt: Psqlite3_stmt;
+    now_value: Int64;
+    keep: Integer;
+begin
+    memory := typed_memory;
+    if (memory = nil) or (run = '') then
+        Exit;
+    now_value := DateTimeToUnix(Now, False);
+    memory.learn(run, new_from, now_value);
+    changed := memory.take_changed;
+    if Length(changed) = 0 then
+        Exit;
+    // One transaction and one statement for the rows of a run.
+    begin_learning_batch;
+    stmt := nil;
+    try
+        if m_user_connection.prepare(upsert_sql, stmt) then
+            for item in changed do
+            begin
+                if m_user_connection.BindText(stmt, 1, item.text) and
+                    m_user_connection.BindInt(stmt, 2, item.count) and
+                    m_user_connection.BindInt(stmt, 3, item.followed) and
+                    m_user_connection.BindInt64(stmt, 4, item.last_used) then
+                    m_user_connection.step(stmt);
+                m_user_connection.reset(stmt);
+                m_user_connection.clear_bindings(stmt);
+            end;
+    finally
+        if stmt <> nil then
+            m_user_connection.finalize(stmt);
+        commit_learning_batch;
+    end;
+    // The memory dropped its oldest rows: the table follows.
+    if not memory.take_pruned(keep) then
+        Exit;
+    stmt := nil;
+    try
+        if m_user_connection.prepare(prune_sql, stmt) and
+            m_user_connection.BindInt(stmt, 1, keep) then
+            m_user_connection.step(stmt);
+    finally
+        if stmt <> nil then
+            m_user_connection.finalize(stmt);
+    end;
+end;
+
+function TncSqliteDictionary.lookup_typed_continuation(const typed, allowed_first: string;
+    out suffix: string; out anchor_chars, support, total: Integer): Boolean;
+var
+    memory: TncTypedMemory;
+    continuation: TncTypedContinuation;
+begin
+    suffix := '';
+    anchor_chars := 0;
+    support := 0;
+    total := 0;
+    memory := typed_memory;
+    Result := (memory <> nil) and memory.continue_text(typed, allowed_first, continuation);
+    if Result then
+    begin
+        suffix := continuation.suffix;
+        anchor_chars := continuation.anchor_chars;
+        support := continuation.support;
+        total := continuation.total;
+    end;
+end;
+
 procedure TncSqliteDictionary.prune_suspicious_user_entries;
 const
     select_entries_sql =
@@ -19649,6 +19969,7 @@ begin
                 'DELETE FROM dict_user_completion_feedback;')) or
             (not m_user_connection.exec(
                 'DELETE FROM dict_user_long_completion_feedback;')) or
+            (not m_user_connection.exec('DELETE FROM dict_user_typed_gram;')) or
             (not m_user_connection.exec('DELETE FROM dict_user_penalty;')) or
             (not m_user_connection.exec('DELETE FROM dict_user_bigram;')) or
             (not m_user_connection.exec('DELETE FROM dict_user_trigram;')) or
@@ -19671,6 +19992,9 @@ begin
         m_query_path_prune_countdown := 64;
         m_query_path_penalty_prune_countdown := 64;
         m_context_query_choice_prune_countdown := 64;
+        // The memory of typed text forgets with its table, for every session.
+        if m_user_db_path <> '' then
+            nc_typed_memory_for(m_user_db_path).clear;
         note_user_data_changed;
         m_literal_user_words_available := 0;
         Result := True;
@@ -20015,6 +20339,439 @@ end;
 
 // Asked for two words of a short-word choice without a context at most, so
 // no cache. A dictionary without the table gives every word 0.
+// The readings of a text in the base dictionary, the heaviest first (a
+// character's first reading is the one it is typed with most).
+function TncSqliteDictionary.get_text_readings(const text: string): TArray<string>;
+begin
+    Result := get_text_readings_weighted(text).readings;
+end;
+
+function TncSqliteDictionary.get_text_readings_weighted(const text: string): TncTextReadings;
+const
+    select_sql = 'SELECT pinyin, MAX(weight) AS heaviest FROM dict_base WHERE text = ?1 ' +
+        'AND weight > 0 GROUP BY pinyin ORDER BY heaviest DESC, pinyin ASC LIMIT 16';
+    c_cache_limit = 16384;
+var
+    stmt: Psqlite3_stmt;
+    reading: string;
+    seen: Boolean;
+    k: Integer;
+begin
+    Result.readings := nil;
+    Result.weights := nil;
+    if (text = '') or (not ensure_open) or (not m_base_ready) or (m_base_connection = nil) then
+        Exit;
+    if (m_text_readings_cache <> nil) and m_text_readings_cache.TryGetValue(text, Result) then
+        Exit;
+    stmt := nil;
+    try
+        if m_base_connection.prepare(select_sql, stmt) and
+            m_base_connection.BindText(stmt, 1, text) then
+            while m_base_connection.step(stmt) = SQLITE_ROW do
+            begin
+                reading := normalize_compact_pinyin_key(m_base_connection.ColumnText(stmt, 0));
+                if (reading = '') or not is_full_pinyin_key(reading) then
+                    Continue;
+                // Rows of one reading spelled two ways count as one, by the
+                // heavier (the rows come heaviest first).
+                seen := False;
+                for k := 0 to High(Result.readings) do
+                    if Result.readings[k] = reading then
+                        seen := True;
+                if not seen then
+                begin
+                    Result.readings := Result.readings + [reading];
+                    Result.weights := Result.weights + [m_base_connection.ColumnInt(stmt, 1)];
+                end;
+            end;
+    finally
+        if stmt <> nil then
+            m_base_connection.finalize(stmt);
+    end;
+    if m_text_readings_cache <> nil then
+    begin
+        if m_text_readings_cache.Count >= c_cache_limit then
+            m_text_readings_cache.Clear;
+        m_text_readings_cache.AddOrSetValue(text, Result);
+    end;
+end;
+
+// A continuation goes on from the characters typed, and a common word across
+// the end of them can read one of them otherwise: 就得到了 for "jiudei" reads
+// 得到, which reads dedao alone, where 就得看 reads 得看 (deikan). Only a
+// syllable typed as a chosen reading counts, one the character reads but not
+// its heaviest (dei for 得, huan for 还): the heaviest is also how many type a
+// character whatever it reads (de for 得 in 也得花, as the official cases
+// spell it), so the continuation may read it either way there. The text
+// rereads the keys where such a word is far more frequent than every word
+// that reads the character as typed, in the keys or across their end, each
+// by its typed reading's share of the word's readings by weight (就得 reads
+// jiude as often as jiudei): 得到 (561) and 得不到 (439) against 就得 (432,
+// 402 for jiudei), but not 行的 (465) against 银行 (546) for 银行的, nor 嚼着
+// (281) against 咀嚼 (398). The crossing word alone (no word of the keys
+// weighed) took three hits of the official long Tab cases: 银行的 and 咀嚼着,
+// which this keeps, and 一行人, which the lexicon reads yixingren where the
+// case read yihang (corrected since).
+function TncSqliteDictionary.text_rereads_typed_syllables(const text: string;
+    const typed: TArray<string>): Boolean;
+const
+    // About 300 occurrences in the general text.
+    c_rereading_word_frequency = 250;
+    c_longest_word = 4;
+var
+    typed_count, first, stop, idx, score, best_misread, best_typed: Integer;
+    share: Double;
+    chosen: TArray<Boolean>;
+    any_chosen, covers: Boolean;
+    readings: TArray<string>;
+    word, reading, syllable: string;
+    parser: TncPinyinParser;
+
+    // The share by weight of the word's readings that, read from position at
+    // on, spell the typed syllables it covers, the rest of a reading fitting
+    // its characters after them (0: none does).
+    function typed_share(const word: string; const at: Integer): Double;
+    var
+        word_readings: TncTextReadings;
+        spelled: string;
+        k, typed_weight, total_weight: Integer;
+        as_typed: Boolean;
+    begin
+        spelled := '';
+        for k := at to Min(typed_count, at + Length(word)) - 1 do
+            spelled := spelled + LowerCase(Trim(typed[k]));
+        word_readings := get_text_readings_weighted(word);
+        typed_weight := 0;
+        total_weight := 0;
+        for k := 0 to High(word_readings.readings) do
+        begin
+            Inc(total_weight, Max(1, word_readings.weights[k]));
+            if at + Length(word) <= typed_count then
+                as_typed := word_readings.readings[k] = spelled
+            else
+            begin
+                as_typed := word_readings.readings[k].StartsWith(spelled);
+                if as_typed then
+                begin
+                    if parser = nil then
+                        parser := TncPinyinParser.create;
+                    as_typed := nc_word_completion_remainder_fits(parser,
+                        Copy(word_readings.readings[k], Length(spelled) + 1, MaxInt),
+                        at + Length(word) - typed_count);
+                end;
+            end;
+            if as_typed then
+                Inc(typed_weight, Max(1, word_readings.weights[k]));
+        end;
+        if total_weight = 0 then
+            Exit(0);
+        Result := typed_weight / total_weight;
+    end;
+begin
+    Result := False;
+    typed_count := Length(typed);
+    if (typed_count = 0) or (Length(text) <= typed_count) or nc_long_ablated(la_tab_typed_reading) then
+        Exit;
+    for idx := 1 to Length(text) do
+        if not (((text[idx] >= #$4E00) and (text[idx] <= #$9FFF)) or
+            ((text[idx] >= #$3400) and (text[idx] <= #$4DBF))) then
+            Exit;
+    // The characters a word across the end can reach that were typed as a
+    // chosen reading.
+    SetLength(chosen, typed_count);
+    any_chosen := False;
+    for idx := Max(0, typed_count - (c_longest_word - 1)) to typed_count - 1 do
+    begin
+        readings := get_text_readings(text[idx + 1]);
+        if Length(readings) < 2 then
+            Continue;
+        syllable := LowerCase(Trim(typed[idx]));
+        for reading in readings do
+            if (reading = syllable) and (reading <> readings[0]) then
+                chosen[idx] := True;
+        any_chosen := any_chosen or chosen[idx];
+    end;
+    if not any_chosen then
+        Exit;
+    best_misread := 0;
+    best_typed := 0;
+    parser := nil;
+    try
+        // Every word of two to four characters that holds such a character.
+        for first := Max(0, typed_count - 2 * (c_longest_word - 1)) to typed_count - 1 do
+            for stop := first + 2 to Min(Length(text), first + c_longest_word) do
+            begin
+                covers := False;
+                for idx := first to Min(stop, typed_count) - 1 do
+                    covers := covers or chosen[idx];
+                if not covers then
+                    Continue;
+                word := Copy(text, first + 1, stop - first);
+                score := get_word_frequency_score(word);
+                if (score <= 0) or (Length(get_text_readings(word)) = 0) then
+                    Continue;
+                share := typed_share(word, first);
+                if share > 0 then
+                    // The score is 100 * log10(1 + occurrences).
+                    best_typed := Max(best_typed, score + Round(100 * Log10(share)))
+                else if (stop > typed_count) and (score >= c_rereading_word_frequency) then
+                    best_misread := Max(best_misread, score);
+            end;
+    finally
+        parser.Free;
+    end;
+    Result := best_misread > best_typed;
+end;
+
+// How often a character stands alone in the general text, on the scale of the
+// word frequencies (nc_char_alone_scores.inc): 100 * log10(1 + its occurrences
+// outside the words counted), at least c_character_alone_floor.
+function char_alone_score(const ch: Char): Integer;
+const
+    // About a thousand occurrences: the rarer characters alike.
+    c_character_alone_floor = 300;
+var
+    first, last, middle: Integer;
+begin
+    first := 0;
+    last := High(c_char_alone_codes);
+    while first <= last do
+    begin
+        middle := (first + last) div 2;
+        if c_char_alone_codes[middle] = Word(ch) then
+            Exit(Max(c_character_alone_floor, c_char_alone_scores[middle]));
+        if c_char_alone_codes[middle] < Word(ch) then
+            first := middle + 1
+        else
+            last := middle - 1;
+    end;
+    Result := c_character_alone_floor;
+end;
+
+// The short-phrase stage puts a phrase together from the typed syllables, each
+// character reading its own, and the shared LM scores the phrase as a text, by
+// what it says: 先着地 for "xianzhede" (先着|地, 地 read de) says 先|着地,
+// "land first", and 着地 reads zhaodi; the LM put it 2 nats above 闲着的
+// without a context. What a text says is its cut into the fewest words, the
+// most frequent such cut where several have as many (the sum of the words'
+// scores in the word frequencies), as the lexicon counts the general text:
+// 先|着地 (371) rather than 先着|地 (174), 心下|了然 rather than 心|下了|然.
+// A character the cut leaves alone scores by how often it stands alone
+// (char_alone_score: 的 786, 地 632, 着 606, 先 560, 见 540, 确 441), so
+// 好端端|的 (282 + 786) rather than 好端|端的 (146 + 413, 端的 read duandi),
+// 见面|的 (447 + 786) rather than 见|面的 (540 + 466, 面的 read miandi). A word
+// is two to four characters that the dictionary reads and the general text
+// holds, or a part the text was cut into (an entry of its syllables). The text
+// misreads the keys where that cut holds a common word (about 300 occurrences
+// or more) that reads none of the syllables typed under it, nor reads
+// otherwise only where a shorter word in it reads as typed (睡着了,
+// shuizhaole, where 睡着 reads shuizhe as well); a word inside one part reads
+// as the part does. And the text has to say so clearly: the cut leads the
+// most frequent cut of as many words that holds no such word by 100 or more
+// (ten times as frequent). 先|着地 leads 先着|地 by 125; 会|心地 leads 会心|地
+// by 58 (心地 read xindi) and 会心地, as typed, stays, and so do 利落地,
+// 得当地 and 有心地. A reading that ends in an r alone is no reading here
+// (get_text_readings keeps full pinyin): 点儿 (dianr) and 事儿 (shir) are no
+// words of the cut, and 这儿 reads its zheer as typed. Unlike a Tab continuation
+// (text_rereads_typed_syllables) a typed syllable that is its character's
+// heaviest reading counts as well: the engine wrote the text, the user did
+// not, and 着 and 地 read zhe and de heaviest.
+function TncSqliteDictionary.text_misreads_typed_syllables(const text: string;
+    const typed: TArray<string>; const parts: TArray<Integer>): Boolean;
+const
+    // About 300 occurrences in the general text, as for a Tab continuation.
+    c_misreading_word_frequency = 250;
+    // Ten times as frequent as the best cut that reads as typed.
+    c_misreading_lead = 100;
+    c_longest_word = 4;
+var
+    count, first, stop, idx, score, cut_words, cut_score, alone: Integer;
+    part_of, best_words, best_score, clean_words, clean_score: TArray<Integer>;
+    best_misread: TArray<Boolean>;
+    takes_best, takes_clean: Boolean;
+    polyphonic: TArray<Boolean>;
+    any_polyphonic, inside_part, misread: Boolean;
+    word: string;
+
+    // The share by weight of the word's readings that spell the syllables
+    // typed under it (0: none does; -1: the word has no readings).
+    function typed_share(const word: string; const at: Integer): Double;
+    var
+        word_readings: TncTextReadings;
+        spelled: string;
+        k, typed_weight, total_weight: Integer;
+    begin
+        spelled := '';
+        for k := at to at + Length(word) - 1 do
+            spelled := spelled + LowerCase(Trim(typed[k]));
+        word_readings := get_text_readings_weighted(word);
+        if Length(word_readings.readings) = 0 then
+            Exit(-1);
+        typed_weight := 0;
+        total_weight := 0;
+        for k := 0 to High(word_readings.readings) do
+        begin
+            Inc(total_weight, Max(1, word_readings.weights[k]));
+            if word_readings.readings[k] = spelled then
+                Inc(typed_weight, Max(1, word_readings.weights[k]));
+        end;
+        Result := typed_weight / total_weight;
+    end;
+
+    // Whether every character the word at..stop - 1 reads otherwise than typed,
+    // by one of its readings, lies in a shorter word inside it that reads as
+    // typed: 睡着了 (shuizhaole) for "shuizhele" reads 着 as 睡着 does, which
+    // the lexicon also reads shuizhe, so the text reads the keys as a word of
+    // them does. A character reads as typed where the reading and the typed
+    // syllables agree up to its end or from its start.
+    function inherits_typed_reading(const at, stop: Integer): Boolean;
+    var
+        word_readings: TncTextReadings;
+        spelled, reading: string;
+        offsets: TArray<Integer>;
+        covered: TArray<Boolean>;
+        k, a, b, prefix, suffix, limit: Integer;
+        all_covered: Boolean;
+    begin
+        Result := False;
+        SetLength(offsets, stop - at + 1);
+        spelled := '';
+        for k := at to stop - 1 do
+        begin
+            offsets[k - at] := Length(spelled);
+            spelled := spelled + LowerCase(Trim(typed[k]));
+        end;
+        offsets[stop - at] := Length(spelled);
+        SetLength(covered, stop - at);
+        for a := at to stop - 2 do
+            for b := a + 2 to stop do
+                if (b - a < stop - at) and
+                    (typed_share(Copy(text, a + 1, b - a), a) > 0) then
+                    for k := a to b - 1 do
+                        covered[k - at] := True;
+        word_readings := get_text_readings_weighted(Copy(text, at + 1, stop - at));
+        for reading in word_readings.readings do
+        begin
+            limit := Min(Length(reading), Length(spelled));
+            prefix := 0;
+            while (prefix < limit) and (reading[prefix + 1] = spelled[prefix + 1]) do
+                Inc(prefix);
+            suffix := 0;
+            while (suffix < limit - prefix) and
+                (reading[Length(reading) - suffix] = spelled[Length(spelled) - suffix]) do
+                Inc(suffix);
+            all_covered := True;
+            for k := 0 to stop - at - 1 do
+                if (offsets[k + 1] > prefix) and (offsets[k] < Length(spelled) - suffix) and
+                    not covered[k] then
+                    all_covered := False;
+            if all_covered then
+                Exit(True);
+        end;
+    end;
+begin
+    Result := False;
+    count := Length(text);
+    if (count < 3) or (Length(typed) <> count) or nc_long_ablated(la_short_phrase_reading) then
+        Exit;
+    for idx := 1 to count do
+        if not (((text[idx] >= #$4E00) and (text[idx] <= #$9FFF)) or
+            ((text[idx] >= #$3400) and (text[idx] <= #$4DBF))) then
+            Exit;
+    // Only a character of two readings or more lets a word read the keys
+    // otherwise.
+    SetLength(polyphonic, count);
+    any_polyphonic := False;
+    for idx := 0 to count - 1 do
+    begin
+        polyphonic[idx] := Length(get_text_readings(text[idx + 1])) >= 2;
+        any_polyphonic := any_polyphonic or polyphonic[idx];
+    end;
+    if not any_polyphonic then
+        Exit;
+    // The part of the cut each character lies in (-1: none known).
+    SetLength(part_of, count);
+    for idx := 0 to count - 1 do
+        part_of[idx] := -1;
+    first := 0;
+    for idx := 0 to High(parts) do
+    begin
+        for stop := first to Min(count, first + parts[idx]) - 1 do
+            part_of[stop] := idx;
+        Inc(first, parts[idx]);
+    end;
+    // The cut of the text's first stop characters into the fewest words, the
+    // most frequent such cut, and whether it holds a common word that misreads
+    // the keys; beside it the same of the cuts that hold no such word (clean).
+    // The character alone comes first, so a cut ending in a word replaces it
+    // only by fewer words or a higher sum.
+    SetLength(best_words, count + 1);
+    SetLength(best_score, count + 1);
+    SetLength(best_misread, count + 1);
+    SetLength(clean_words, count + 1);
+    SetLength(clean_score, count + 1);
+    best_words[0] := 0;
+    best_score[0] := 0;
+    best_misread[0] := False;
+    clean_words[0] := 0;
+    clean_score[0] := 0;
+    for stop := 1 to count do
+    begin
+        alone := char_alone_score(text[stop]);
+        best_words[stop] := best_words[stop - 1] + 1;
+        best_score[stop] := best_score[stop - 1] + alone;
+        best_misread[stop] := best_misread[stop - 1];
+        clean_words[stop] := clean_words[stop - 1] + 1;
+        clean_score[stop] := clean_score[stop - 1] + alone;
+        for first := Max(0, stop - c_longest_word) to stop - 2 do
+        begin
+            word := Copy(text, first + 1, stop - first);
+            inside_part := (part_of[first] >= 0) and (part_of[first] = part_of[stop - 1]);
+            // A part of the cut is a word of its own.
+            if inside_part and ((first = 0) or (part_of[first - 1] <> part_of[first])) and
+                ((stop = count) or (part_of[stop] <> part_of[first])) then
+                score := Max(0, get_word_frequency_score(word))
+            else
+            begin
+                score := get_word_frequency_score(word);
+                if (score <= 0) or (Length(get_text_readings(word)) = 0) then
+                    Continue;
+            end;
+            cut_words := best_words[first] + 1;
+            cut_score := best_score[first] + score;
+            takes_best := (cut_words < best_words[stop]) or
+                ((cut_words = best_words[stop]) and (cut_score > best_score[stop]));
+            takes_clean := (clean_words[first] + 1 < clean_words[stop]) or
+                ((clean_words[first] + 1 = clean_words[stop]) and
+                (clean_score[first] + score > clean_score[stop]));
+            if not (takes_best or takes_clean) then
+                Continue;
+            misread := False;
+            if (not inside_part) and (score >= c_misreading_word_frequency) then
+            begin
+                for idx := first to stop - 1 do
+                    misread := misread or polyphonic[idx];
+                misread := misread and (typed_share(word, first) = 0) and
+                    not inherits_typed_reading(first, stop);
+            end;
+            if takes_best then
+            begin
+                best_words[stop] := cut_words;
+                best_score[stop] := cut_score;
+                best_misread[stop] := best_misread[first] or misread;
+            end;
+            if takes_clean and not misread then
+            begin
+                clean_words[stop] := clean_words[first] + 1;
+                clean_score[stop] := clean_score[first] + score;
+            end;
+        end;
+    end;
+    // A clean cut of more words leaves the misreading cut its say.
+    Result := best_misread[count] and not ((clean_words[count] = best_words[count]) and
+        (best_score[count] - clean_score[count] < c_misreading_lead));
+end;
+
 function TncSqliteDictionary.get_conversation_frequency_score(const text: string): Integer;
 const
     select_sql = 'SELECT score FROM dict_base_conversation_frequency WHERE text = ?1 LIMIT 1';

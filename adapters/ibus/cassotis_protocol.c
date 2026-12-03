@@ -9,7 +9,7 @@
 #define CASSOTIS_ENGINE_STATE_SHORTCUTS_SCHEMA 3U
 #define CASSOTIS_ENGINE_STATE_DEBUG_SCHEMA 4U
 #define CASSOTIS_ENGINE_STATE_DECIMAL_SCHEMA 6U
-#define CASSOTIS_ENGINE_STATE_SCHEMA 11U
+#define CASSOTIS_ENGINE_STATE_SCHEMA 12U
 #define CASSOTIS_MIN_PAGE_SIZE 3U
 #define CASSOTIS_DEFAULT_PAGE_SIZE 9U
 #define CASSOTIS_MAX_PAGE_SIZE 9U
@@ -58,6 +58,7 @@ void cassotis_engine_state_init_defaults(CassotisEngineState *state)
     state->dictionary_variant = CASSOTIS_DICTIONARY_SIMPLIFIED;
     state->pinyin_scheme = CASSOTIS_PINYIN_FULL;
     state->wubi_context_order = TRUE;
+    state->tab_memory = TRUE;
     state->punctuation_full_width = TRUE;
     state->decimal_period_after_digit = TRUE;
     state->auto_english = TRUE;
@@ -326,6 +327,7 @@ GByteArray *cassotis_protocol_build_set_state_request(
     append_u8(payload, (guint8)state->second_third_candidate_keys);
     append_u8(payload, (guint8)state->select_character_keys);
     append_u8(payload, (state->wubi_mixed ? 1U : 0U) | (state->wubi_context_order ? 2U : 0U));
+    append_u8(payload, state->tab_memory ? 1 : 0);
     return build_frame(CASSOTIS_MESSAGE_SET_STATE, request_id, 0, 0,
                        payload);
 }
@@ -728,7 +730,7 @@ gboolean cassotis_protocol_decode_engine_state(
     guint8 candidate_layout = CASSOTIS_LAYOUT_AUTO;
     guint8 second_third_candidate_keys = CASSOTIS_SECOND_THIRD_NONE;
     guint8 select_character_keys = CASSOTIS_SELECT_CHARACTER_NONE;
-    guint8 wubi_flags = 2;
+    guint8 wubi_flags = 2, tab_memory = 1;
     guint8 reserved_byte;
     guint16 reserved;
 
@@ -788,6 +790,8 @@ gboolean cassotis_protocol_decode_engine_state(
         return FALSE;
     if (schema >= 11 && !reader_u8(&reader, &wubi_flags))
         return FALSE;
+    if (schema >= 12 && !reader_u8(&reader, &tab_memory))
+        return FALSE;
     if (input_mode > CASSOTIS_INPUT_ENGLISH ||
         dictionary_variant > CASSOTIS_DICTIONARY_TRADITIONAL ||
         pinyin_scheme > CASSOTIS_PINYIN_ZHINENGABC ||
@@ -809,7 +813,7 @@ gboolean cassotis_protocol_decode_engine_state(
         second_third_candidate_keys > CASSOTIS_SECOND_THIRD_COMMA_PERIOD ||
         select_character_keys > CASSOTIS_SELECT_CHARACTER_SEMICOLON_QUOTE ||
         candidate_page_key_scheme > CASSOTIS_PAGE_KEYS_SEMICOLON_QUOTE ||
-        wubi_flags > 3 || ((wubi_flags & 1) &&
+        tab_memory > 1 || wubi_flags > 3 || ((wubi_flags & 1) &&
         (dictionary_variant != CASSOTIS_DICTIONARY_SIMPLIFIED || pinyin_scheme != CASSOTIS_PINYIN_FULL)) ||
         one_key_completion_key > CASSOTIS_COMPLETION_BACKTICK ||
         (candidate_page_key_scheme == CASSOTIS_PAGE_KEYS_SHIFT_TAB &&
@@ -823,6 +827,7 @@ gboolean cassotis_protocol_decode_engine_state(
     state->pinyin_scheme = (CassotisPinyinScheme)pinyin_scheme;
     state->wubi_mixed = (wubi_flags & 1) != 0;
     state->wubi_context_order = (wubi_flags & 2) != 0;
+    state->tab_memory = tab_memory != 0;
     state->fuzzy_pinyin_enabled =
         (flags & CASSOTIS_STATE_FLAG_FUZZY_PINYIN_ENABLED) != 0;
     state->fuzzy_pinyin_rules = fuzzy_rules;

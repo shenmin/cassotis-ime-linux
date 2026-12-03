@@ -187,6 +187,7 @@ begin
     Result.shortcuts := nc_default_shortcut_config;
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
+    Result.tab_memory := True;
 end;
 
 end.

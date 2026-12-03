@@ -57,7 +57,7 @@ STATE_KEYS = BASE_STATE_KEYS + SHORTCUT_STATE_KEYS + (
     "candidate_layout",
     "second_third_candidate_keys",
     "select_character_keys",
-    "wubi_mixed", "wubi_context_order",
+    "wubi_mixed", "wubi_context_order", "tab_memory",
 )
 
 SCHEME_NAMES = (
@@ -186,6 +186,7 @@ DEFAULT_STATE = {
     "pinyin_scheme": 0,
     "wubi_mixed": 0,
     "wubi_context_order": 1,
+    "tab_memory": 1,
     "fuzzy_pinyin_enabled": 0,
     "fuzzy_pinyin_rules": 0,
     "full_width_mode": 0,
@@ -229,6 +230,7 @@ PAGE_DEFAULT_KEYS = {
     "appearance": ("candidate_page_size", "candidate_layout"),
     "fuzzy": ("fuzzy_pinyin_enabled", "fuzzy_pinyin_rules"),
     "keys": (
+        "tab_memory",
         "candidate_page_key_scheme",
         "one_key_completion_key",
         "second_third_candidate_keys",
@@ -367,6 +369,8 @@ def validate_state(state):
         raise ControlError("拼音方案超出范围")
     if state["wubi_mixed"] not in (0, 1) or state["wubi_context_order"] not in (0, 1):
         raise ControlError("五笔设置值无效")
+    if state["tab_memory"] not in (0, 1):
+        raise ControlError("补全记忆设置值无效")
     if state["wubi_mixed"] and (state["pinyin_scheme"] or state["dictionary_variant"]):
         raise ControlError("五笔混输需要简体词库和全拼")
     if state["fuzzy_pinyin_enabled"] not in (0, 1):
@@ -813,8 +817,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.completion_key = self._combo(COMPLETION_KEYS)
         self.completion_key.connect("changed", self._completion_key_changed)
         self._add_row(completion, 0, "快捷键", self.completion_key)
-        self._add_row(completion, 1, "说明", Gtk.Label(
-            label="输入至少两个完整音节后可提供补全。Tab 用作一键补全时，不能同时用于翻页。",
+        self.tab_memory = Gtk.CheckButton(label="根据反复输入的内容提供补全")
+        self._add_row(completion, 1, "输入记忆", self.tab_memory)
+        self._add_row(completion, 2, "说明", Gtk.Label(
+            label="按补全键接受整条提示；按 Shift 加补全键只取下一个词。Tab 用作补全时不能同时用于翻页。",
             xalign=0, wrap=True))
         return page
 
@@ -1123,6 +1129,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
             )
         self._set_combo_value(self.pinyin_scheme, WUBI_SCHEME if state["wubi_mixed"] else state["pinyin_scheme"])
         self.wubi_order.set_active(bool(state["wubi_context_order"]))
+        self.tab_memory.set_active(bool(state["tab_memory"]))
         self._scheme_changed()
         self.fuzzy_enabled.set_active(bool(state["fuzzy_pinyin_enabled"]))
         for index, check in enumerate(self.fuzzy_checks):
@@ -1182,6 +1189,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
             "pinyin_scheme": 0 if scheme == WUBI_SCHEME else scheme,
             "wubi_mixed": int(scheme == WUBI_SCHEME),
             "wubi_context_order": int(self.wubi_order.get_active()),
+            "tab_memory": int(self.tab_memory.get_active()),
             "fuzzy_pinyin_enabled": int(self.fuzzy_enabled.get_active()),
             "fuzzy_pinyin_rules": mask,
             "full_width_mode": int(self.full_width.get_active()),

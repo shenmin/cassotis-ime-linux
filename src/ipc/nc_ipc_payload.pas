@@ -16,7 +16,7 @@ const
     c_ipc_engine_state_shortcuts_schema_version = 3;
     c_ipc_engine_state_debug_schema_version = 4;
     c_ipc_engine_state_decimal_schema_version = 6;
-    c_ipc_engine_state_schema_version = 11;
+    c_ipc_engine_state_schema_version = 12;
     c_ipc_engine_result_schema_version = 2;
     c_ipc_payload_max_text_bytes = 1024 * 1024;
     c_ipc_payload_max_candidates = 256;
@@ -956,6 +956,7 @@ begin
         writer.WriteByte(Ord(state.second_third_candidate_keys));
         writer.WriteByte(Ord(state.select_character_keys));
         writer.WriteByte(Ord(state.wubi_mixed) or (Ord(state.wubi_context_order) shl 1));
+        writer.WriteByte(Ord(state.tab_memory));
         Result := writer.Finish;
     finally
         writer.Free;
@@ -978,7 +979,7 @@ var
     candidate_layout: Byte;
     second_third_candidate_keys: Byte;
     select_character_keys: Byte;
-    wubi_flags: Byte;
+    wubi_flags, tab_memory: Byte;
     reserved: Word;
     reserved_byte: Byte;
 begin
@@ -993,6 +994,7 @@ begin
         second_third_candidate_keys := Ord(state.second_third_candidate_keys);
         select_character_keys := Ord(sck_none);
         wubi_flags := 2; // Older states use pinyin and enable contextual Wubi ordering.
+        tab_memory := 1;
         reserved := 0;
         reserved_byte := 0;
         Result := ReadPayloadHeaderVersion(reader, version) and
@@ -1030,6 +1032,8 @@ begin
             Result := reader.ReadByte(select_character_keys);
         if Result and (version >= 11) then
             Result := reader.ReadByte(wubi_flags);
+        if Result and (version >= 12) then
+            Result := reader.ReadByte(tab_memory) and (tab_memory <= 1);
         if Result and (version < 11) and ((candidate_page_key_scheme > Ord(cpks_shift_tab)) or
             (second_third_candidate_keys > Ord(stck_semicolon_quote)) or
             (select_character_keys > Ord(sck_brackets))) then
@@ -1144,6 +1148,7 @@ begin
             state.pinyin_scheme := TncPinyinInputScheme(pinyin_scheme);
             state.wubi_mixed := (wubi_flags and 1) <> 0;
             state.wubi_context_order := (wubi_flags and 2) <> 0;
+            state.tab_memory := tab_memory <> 0;
             state.full_width_mode := (flags and c_state_flag_full_width) <> 0;
             state.punctuation_full_width :=
                 (flags and c_state_flag_punctuation_full_width) <> 0;

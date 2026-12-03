@@ -1,10 +1,10 @@
 # Dictionary And Ranking Boundary
 
-Cassotis IME for Linux v2.10.0 uses the v2.10.0 releases of
+Cassotis IME for Linux v2.11.0 uses the v2.11.0 releases of
 [Cassotis IME](https://github.com/shenmin/cassotis-ime) and
 [Cassotis Lexicon](https://github.com/shenmin/cassotis-lexicon).
-The frozen releases are [v2.10.0](https://github.com/shenmin/cassotis-ime/releases/tag/v2.10.0)
-(engine) and [v2.10.0](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.10.0)
+The frozen releases are [v2.11.0](https://github.com/shenmin/cassotis-ime/releases/tag/v2.11.0)
+(engine) and [v2.11.0](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.11.0)
 (lexicon).
 Base dictionaries are read-only. Learning, preferences, and completion feedback
 are stored separately in a per-user SQLite database shared by IBus and Fcitx 5.
@@ -13,17 +13,17 @@ are stored separately in a per-user SQLite database shared by IBus and Fcitx 5.
 
 - Current schema: `24`; minimum readable schema: `18`.
 - Simplified database SHA-256:
-  `fe5391db08b2c4e98daa5e7f87088fe2e7965f24a7cf3ef3ccb8349c2495bf21`.
+  `4e64ddc943019fc3a9857a15ef1fa2fe23d607f30dc79e580a70a94df2e31085`.
 - Traditional database SHA-256:
-  `0ead7dd4525126c0a575424ce234ba215320c04d057f8d9aaf19843557344ff2`.
-- Simplified base: 270,463 rows, including 24,163 single-character rows and
-  246,300 multi-character rows.
-- Traditional base: 273,220 rows, including 24,353 single-character rows and
-  248,867 multi-character rows.
-- Simplified/traditional short-query promotion rows: 1,627 / 1,882.
-- Simplified/traditional word-frequency rows: 207,856 / 209,740.
-- Simplified/traditional conversation-frequency rows: 111,390 / 112,078.
-- Simplified/traditional LM-transition rows: 904,762 / 833,694.
+  `6647b73c446af7d1d6aa52b7320e3a9ef2593cad7004f56715a0cbc57baaeb22`.
+- Simplified base: 272,328 rows, including 24,163 single-character rows and
+  248,165 multi-character rows.
+- Traditional base: 275,085 rows, including 24,353 single-character rows and
+  250,732 multi-character rows.
+- Simplified/traditional short-query promotion rows: 1,644 / 1,900.
+- Simplified/traditional word-frequency rows: 209,683 / 211,558.
+- Simplified/traditional conversation-frequency rows: 113,121 / 113,800.
+- Simplified/traditional LM-transition rows: 904,783 / 833,713.
 - Simplified/traditional completion-competition rows: 42,453 / 42,448.
 - Simplified/traditional completion pair-audit rows: 4,379 / 4,379.
 - Simplified long-completion recall: 103,407 rows, including 41,244 visible paths.
@@ -36,7 +36,7 @@ not counts of unique words. The schema version is stored in
 `meta(key = 'schema_version')`. SQLite text is UTF-8.
 
 Older supported schemas remain readable with their available optional signals;
-they do not provide the complete v2.10.0 behavior. Release dictionaries must
+they do not provide the complete v2.11.0 behavior. Release dictionaries must
 include nonempty short-query promotion, word-frequency and conversation-frequency tables as well as
 all other required data. Staging rejects missing tables or active journals.
 Promotion entries are checked against the corresponding words and base weights

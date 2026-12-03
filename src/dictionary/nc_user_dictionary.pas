@@ -424,7 +424,7 @@ function TncUserDictionary.LoadEngineState(out state: TncEngineState): Boolean;
 const
     c_query = 'SELECT key, value FROM meta WHERE key IN (' +
         '''setting.pinyin_scheme'', ''setting.dictionary_variant'', ' +
-        '''setting.wubi_mixed'', ''setting.wubi_context_order'', ' +
+        '''setting.wubi_mixed'', ''setting.wubi_context_order'', ''setting.tab_memory'', ' +
         '''setting.full_width_mode'', ' +
         '''setting.punctuation_full_width'', ' +
         '''setting.decimal_period_after_digit'', ' +
@@ -519,6 +519,8 @@ begin
                 state.wubi_mixed := setting_value <> 0
             else if key_name = 'setting.wubi_context_order' then
                 state.wubi_context_order := setting_value <> 0
+            else if key_name = 'setting.tab_memory' then
+                state.tab_memory := setting_value <> 0
             else if key_name = 'setting.full_width_mode' then
                 state.full_width_mode := setting_value <> 0
             else if key_name = 'setting.punctuation_full_width' then
@@ -638,6 +640,8 @@ begin
         UTF8Decode(IntToStr(Ord(state.wubi_mixed)))) and
         ExecutePairStatement(c_upsert_setting, 'setting.wubi_context_order',
         UTF8Decode(IntToStr(Ord(state.wubi_context_order)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.tab_memory',
+        UTF8Decode(IntToStr(Ord(state.tab_memory)))) and
         ExecutePairStatement(c_upsert_setting,
         'setting.dictionary_variant', UTF8Decode(IntToStr(
         Ord(state.dictionary_variant)))) and

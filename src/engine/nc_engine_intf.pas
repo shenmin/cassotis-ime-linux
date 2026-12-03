@@ -19,6 +19,7 @@ uses
     nc_custom_phrases,
     nc_user_word_import,
     nc_quick_input,
+    nc_address_input,
     nc_wubi_table,
     nc_wubi_input,
     nc_english_input,
@@ -34,6 +35,7 @@ uses
     nc_char_lm_traditional,
     nc_dictionary_sqlite,
     nc_document_context_model,
+    nc_typed_memory,
     nc_pinyin_parser,
     nc_fuzzy_pinyin,
     nc_shuangpin_decoder,
@@ -448,6 +450,35 @@ type
         // Tail and next words on top1, weighed by the continuation policy
         // beside the LM's own next characters.
         tail_candidates: TncLongNeuralCompletionCandidateArray;
+        // A syllable still being typed (its letters, behind the complete
+        // syllables partial_base_text reads): the continuation is a character
+        // whose reading begins with the letters, and what follows it. The
+        // characters are the dictionary's, heaviest first, each with that
+        // reading. The base is empty at the first syllable of the input. At a
+        // syllable end the request has both: the letters are then a syllable
+        // that others begin with (ya of yang), and the model says which it is.
+        partial_letters: string;
+        // The letters are a syllable themselves (a syllable end).
+        partial_is_syllable: Boolean;
+        partial_base_text: string;
+        partial_base_path: string;
+        partial_base_anchor_path: string;
+        partial_chars: TArray<string>;
+        partial_syllables: TArray<string>;
+        // A short input, which has no pool of continuations: only the next
+        // character after top1_text is asked for, and shown at the share a
+        // syllable being typed needs (c_char_lm_partial_min_probability).
+        sure_next_only: Boolean;
+    end;
+
+    { The reading a Tab hint continued at a syllable end of the composition:
+      what a syllable still being typed behind it continues. }
+    TncTabBase = record
+        query: string;
+        syllables: string;
+        text: string;
+        path: string;
+        anchor_path: string;
     end;
 
     { The LM one-key completion rerank, run off the keystroke path: the engine
@@ -480,6 +511,13 @@ type
         // Characters the LM continues the suffix with; the engine reads them
         // from the dictionary and drops them from the first one it cannot read.
         extension: string;
+        // The answer for a syllable still being typed: suffix_text is the
+        // character and suffix_pinyin_path its syllable.
+        partial: Boolean;
+        // Where the request's letters are a syllable that begins longer ones:
+        // the share the model gives that syllable's own characters among
+        // those the letters can begin (-1: not asked).
+        typed_share: Double;
     end;
 
     IncLongLocalRepair = interface
@@ -680,6 +718,11 @@ type
         // The partials append_split_syllable_partials put behind a syllable's
         // characters (text #1 rest).
         m_split_syllable_partials: TDictionary<string, Boolean>;
+        // The common word a syllable's letters spell as two syllables
+        // (append_split_syllable_word: 你按 for nian), at most one, and the
+        // syllable it was found for.
+        m_split_syllable_word: TncCandidateList;
+        m_split_syllable_word_key: string;
         m_one_key_completion: TncOneKeyCompletion;
         m_tab_projection_shown: TncOneKeyCompletion;
         m_tab_projection_query, m_tab_projection_document: string;
@@ -696,6 +739,15 @@ type
         m_has_one_key_rerank_request: Boolean;
         m_has_long_neural_completion_request: Boolean;
         m_long_neural_completion_prefix_locked: Boolean;
+        // The first whole readings of this composition's syllable ends,
+        // newest last (refresh_partial_syllable_completion).
+        m_tab_bases: TArray<TncTabBase>;
+        m_partial_completion_key: string;
+        // The last neural hint shown: it stays while the keys type on along it.
+        m_tab_carry: TncOneKeyCompletion;
+        // Diagnostics: the typed syllable's share in the worker's answer at
+        // this key (-1: not asked).
+        m_debug_typed_share: Double;
         m_completion_feedback_origin_prefix: string;
         m_allow_one_key_completion_lookup: Boolean;
         m_custom_phrases: TDictionary<string, string>;
@@ -707,6 +759,11 @@ type
         m_visible_candidates_cache_page_index: Integer;
         m_visible_candidates_cache_page_size: Integer;
         m_visible_candidates_cache_valid: Boolean;
+        // The first page's first whole candidate, for the Tab area
+        // (completion_repeats_first_candidate).
+        m_first_page_top_text: string;
+        m_first_page_top_composition_text: string;
+        m_first_page_top_lookup_key: string;
         m_long_visible_candidate_pool_cache: TncCandidateList;
         m_long_visible_candidate_pool_source_indices_cache: TArray<Integer>;
         m_long_visible_candidate_pool_cache_key: string;
@@ -735,6 +792,14 @@ type
         m_left_context: string;
         m_punctuation_preceding_char: Char;
         m_external_left_context: string;
+        // The end of the text before the caret as reported, untrimmed: where
+        // an address of the document ends (issue #39).
+        m_external_left_tail: string;
+        // The text before the input across sentence ends, for what a Tab
+        // continuation is read after: the document's as reported, and what
+        // this session committed into it (used when nothing is reported).
+        m_external_left_text: string;
+        m_session_left_text: string;
         // The host has reported the text before the caret in this session, so
         // an empty report means an empty context, not an unreadable one.
         m_external_context_reported: Boolean;
@@ -948,6 +1013,12 @@ type
         // (scored without the comma), when it is not the first phrase shown:
         // the start of a Tab continuation.
         m_short_phrase_tab_text, m_short_phrase_tab_path: string;
+        // The draft the LM prefers next without the comma: a second text the
+        // Tab may continue (the request's top2 where the page has none). Its
+        // path is built when a Tab request first asks for it.
+        m_short_phrase_tab_second, m_short_phrase_tab_second_reading: string;
+        m_short_phrase_tab_second_path: string;
+        m_short_phrase_tab_second_checked: Boolean;
         m_repaired_completion_query_key: string;
         // The input whose long completion was rebuilt from the settled page.
         m_visible_completion_key: string;
@@ -1007,6 +1078,7 @@ type
         function is_single_full_syllable_composition: Boolean;
         procedure append_whole_key_readings;
         procedure append_split_syllable_partials;
+        procedure append_split_syllable_word;
         function lookup_lm_word_frequency(const text: string): Integer;
         function take_split_syllable_partials: TncCandidateList;
         procedure restore_split_syllable_partials(const partials: TncCandidateList);
@@ -1039,6 +1111,8 @@ type
             var source_indices: TArray<Integer>; const page_size: Integer);
         procedure convert_page_to_traditional(var candidates: TncCandidateList;
             var source_indices: TArray<Integer>);
+        function page_candidate_key(const candidate: TncCandidate;
+            const normalized_tail: string): string;
         function get_candidate_page_snapshot_raw(const page_index: Integer): TncCandidateList;
         function get_one_key_completion_raw: TncOneKeyCompletion;
         function get_display_text_raw: string;
@@ -1092,6 +1166,8 @@ type
         function project_validated_prefix_completion(
             const completion: TncOneKeyCompletion): TncOneKeyCompletion;
         function get_one_key_completion_for_commit: TncOneKeyCompletion;
+        function completion_repeats_first_candidate(
+            const completion: TncOneKeyCompletion): Boolean;
         procedure refresh_validated_prefix_completion;
         procedure refresh_visible_prefix_completion;
         function get_source_rank(const source: TncCandidateSource): Integer;
@@ -1206,6 +1282,8 @@ type
         function get_query_prefix_for_segment_path(const encoded_path: string): string;
         // The text a Tab continuation starts from for a first visible text.
         function get_tab_start_text(const visible_text: string): string;
+        // The short-phrase stage's second start for that text, or ''.
+        function get_tab_second_text(const visible_text: string; out path: string): string;
         function get_segment_path_for_candidate(const candidate: TncCandidate;
             const candidate_index: Integer = -1): string;
         function infer_segment_path_for_query_text_with_score(
@@ -1254,6 +1332,16 @@ type
         function order_wubi_entries_by_lm(const context: string;
             var entries: TncCandidateList): Boolean;
         function try_refresh_wubi_completion: Boolean;
+        function get_address_key_char(const key_code: Word; const key_state: TncKeyState;
+            out ch: Char): Boolean;
+        function try_refresh_address_completion: Boolean;
+        function continues_document_address: Boolean;
+        function tab_left_text: string;
+        function address_completions: TArray<string>;
+        function keep_english_period(const text: string; const punct_char: Char): Boolean;
+        function address_begins_after_at(const ch: Char): Boolean;
+        function period_after_english(const text: string; const punct_char: Char;
+            const punct_text: string): string;
         procedure clear_keystroke_decode_state;
         function composition_reuses_earlier_keys: Boolean;
         procedure build_candidates_core;
@@ -1276,7 +1364,22 @@ type
         procedure reload_custom_phrases;
         function try_refresh_custom_phrase: Boolean;
         procedure refresh_exact_tail_completion;
+        procedure refresh_partial_syllable_completion;
+        function try_typed_memory_completion(const base: TncTabBase;
+            const base_query, letters: string): Boolean;
+        procedure learn_typed_text(const committed_text: string);
+        function apply_partial_syllable_completion(
+            const request: TncLongNeuralCompletionRequest;
+            const completion_result: TncLongNeuralCompletionResult): Boolean;
+        procedure read_tab_extension(const extension: string; const max_chars: Integer;
+            var text, continuation, path: string);
+        function replaces_memory_hint(const text: string): Boolean;
+        function dictionary_hint_gives_way(const text: string;
+            const typed_chars: Integer; const confidence: Double;
+            const context_text: string): Boolean;
         function accept_one_key_completion: Boolean;
+        function one_key_completion_word(out word_text, word_pinyin: string): Boolean;
+        function accept_one_key_completion_word: Boolean;
         procedure apply_long_complete_candidate_pool(
             var candidates: TncCandidateList;
             var source_indices: TArray<Integer>;
@@ -1444,6 +1547,15 @@ type
         procedure set_candidate_paging_expanded(const expanded: Boolean);
         property candidate_paging_expanded: Boolean read m_candidate_paging_expanded;
         function get_one_key_completion: TncOneKeyCompletion;
+        // The characters the completion key with Shift commits (0 when that
+        // is the whole hint, or there is none).
+        function get_one_key_completion_word_length: Integer;
+        // Runners only: text the typist put into the document without a
+        // commit of this engine (a corrected sentence), as typed text.
+        procedure debug_note_typed_text(const text: string);
+        // Runners only: the typed syllable's share in the worker's answer at
+        // this key (-1: not asked).
+        property debug_tab_typed_share: Double read m_debug_typed_share;
         function get_long_neural_completion_request(
             out request: TncLongNeuralCompletionRequest): Boolean;
         function apply_long_neural_completion(
@@ -1759,6 +1871,7 @@ end;
 
 function trim_left_context_to_sentence(const value: string;
     const max_length: Integer): string; forward;
+function tab_context_tail(const value: string): string; forward;
 
 function nc_search_budget_should_stop(const mode: TncSearchBudgetMode;
     const elapsed_ms: UInt64; const work_count: Int64;
@@ -1908,6 +2021,12 @@ const
     c_user_score_bonus = 1000;
     c_partial_candidate_score_penalty = 260;
     c_left_context_max_len = 64;
+    // The text a Tab continuation is read after (tab_left_text). The LM's
+    // next character from the right typed text of 2,716 official long cases:
+    // 39.5% after the sentence's last 12 characters (what Tab had), 43.7%
+    // after 64 characters of the text across sentence ends, 45.3% after 128,
+    // 45.8% after 200.
+    c_tab_context_chars = 128;
     c_context_model_max_len = 20;
     c_context_history_limit = 200;
     c_phrase_context_history_limit = 256;
@@ -2144,6 +2263,9 @@ begin
     m_last_dictionary_reload_check_tick := 0;
     m_left_context := '';
     m_external_left_context := '';
+    m_external_left_tail := '';
+    m_external_left_text := '';
+    m_session_left_text := '';
     m_punctuation_preceding_char := #0;
     m_external_context_reported := False;
     m_left_context_document_key := '';
@@ -4139,6 +4261,34 @@ begin
         Result := m_short_phrase_tab_text;
 end;
 
+function TncEngine.get_tab_second_text(const visible_text: string; out path: string): string;
+var
+    validated: TncValidatedRepairPath;
+begin
+    Result := '';
+    path := '';
+    if (m_short_phrase_tab_second = '') or (Length(m_short_phrase_texts) = 0) or
+        (visible_text <> m_short_phrase_texts[0]) or
+        (Pos(m_composition_text + #0 + m_last_lookup_key + #0, m_short_phrase_key) <> 1) then
+        Exit;
+    if not m_short_phrase_tab_second_checked then
+    begin
+        m_short_phrase_tab_second_checked := True;
+        m_short_phrase_tab_second_path := '';
+        if m_dictionary <> nil then
+        begin
+            validated := build_repair_path(m_dictionary, m_short_phrase_tab_second,
+                m_short_phrase_tab_second_reading);
+            if validated.exact_path then
+                m_short_phrase_tab_second_path := validated.segment_path;
+        end;
+    end;
+    if m_short_phrase_tab_second_path = '' then
+        Exit;
+    Result := m_short_phrase_tab_second;
+    path := m_short_phrase_tab_second_path;
+end;
+
 function TncEngine.get_segment_path_for_candidate(const candidate: TncCandidate;
     const candidate_index: Integer = -1): string;
 var
@@ -4827,6 +4977,7 @@ end;
 procedure TncEngine.end_document;
 begin
     m_left_context := '';
+    m_session_left_text := '';
     m_left_context_document_key := '';
     m_external_context_reported := False;
 end;
@@ -4944,6 +5095,9 @@ begin
     m_wubi_commit_explicit := False;
     clear_one_key_completion;
     clear_one_key_completion_feedback_target;
+    m_tab_bases := nil;
+    m_partial_completion_key := '';
+    m_tab_carry := Default(TncOneKeyCompletion);
     m_composition_text := '';
     m_composition_display_text := '';
     m_pending_commit_text := '';
@@ -4970,6 +5124,8 @@ begin
     m_confirmed_text := '';
     m_confirmed_explicit_choice := False;
     m_external_left_context := '';
+    m_external_left_tail := '';
+    m_external_left_text := '';
     m_punctuation_preceding_char := #0;
     if (m_document_context_model <> nil) and
         (not preserve_document_context) then
@@ -6165,6 +6321,109 @@ begin
     end;
 end;
 
+// A syllable typed whole whose letters also spell a word of two syllables, the
+// second beginning with a vowel (ni'an 你按, xi'an 西安, qi'e 企鹅: words the
+// dictionary keeps under their apostrophe key, never under the syllable's),
+// shows the most common such word in the last place of its first page, behind
+// the syllable's characters (keep_visible_split_syllable_word in
+// get_candidates; the user, 2026-12-02: "能否让“你按”也出现，但是排名靠后（但保留在
+// 第一页）？"). Only a word the general text or conversation writes about 100
+// times or more: 骥骜 of jiao and 凄暗 of qian stay off the page. Each of its
+// characters has to read its syllable: the strict lookup of ji'a also returns
+// 吉安 (ji'an), which is no reading of "jia".
+procedure TncEngine.append_split_syllable_word;
+const
+    // 100 * log10(1 + occurrences) in the word or conversation frequencies.
+    c_split_syllable_word_frequency = 200;
+var
+    key, head, tail, text: string;
+    split, idx, frequency, best_frequency: Integer;
+    words: TncCandidateList;
+    units: TArray<string>;
+    best: TncCandidate;
+    found: Boolean;
+
+    function has_vowel(const value: string): Boolean;
+    var
+        k: Integer;
+    begin
+        for k := 1 to Length(value) do
+            if CharInSet(value[k], ['a', 'e', 'i', 'o', 'u', 'v']) then
+                Exit(True);
+        Result := False;
+    end;
+
+    function reads(const text_unit, syllable: string): Boolean;
+    var
+        reading: string;
+    begin
+        for reading in m_dictionary.get_single_char_readings(text_unit) do
+            if SameText(Trim(reading), syllable) then
+                Exit(True);
+        Result := False;
+    end;
+begin
+    SetLength(m_split_syllable_word, 0);
+    m_split_syllable_word_key := '';
+    if (not is_single_full_syllable_composition) or (m_dictionary = nil) or
+        (m_confirmed_text <> '') then
+    begin
+        Exit;
+    end;
+    key := LowerCase(m_composition_text);
+    found := False;
+    best_frequency := 0;
+    best := Default(TncCandidate);
+    for split := 1 to Length(key) - 1 do
+    begin
+        head := Copy(key, 1, split);
+        tail := Copy(key, split + 1, MaxInt);
+        // Such a word is kept under its apostrophe key (the second syllable
+        // begins with a vowel), which the strict lookup reads as typed.
+        if (not CharInSet(tail[1], ['a', 'e', 'o'])) or (not has_vowel(head)) or
+            (not nc_is_canonical_pinyin_syllable(head)) or
+            (not nc_is_canonical_pinyin_syllable(tail)) then
+        begin
+            Continue;
+        end;
+        if not m_dictionary.lookup(head + '''' + tail, words) then
+        begin
+            Continue;
+        end;
+        for idx := 0 to High(words) do
+        begin
+            text := Trim(words[idx].text);
+            if Trim(words[idx].comment) <> '' then
+            begin
+                Continue;
+            end;
+            units := split_text_units(text);
+            if Length(units) <> 2 then
+            begin
+                Continue;
+            end;
+            frequency := Max(m_dictionary.get_word_frequency_score(text),
+                m_dictionary.get_conversation_frequency_score(text));
+            if (frequency < c_split_syllable_word_frequency) or
+                (found and ((frequency < best_frequency) or
+                ((frequency = best_frequency) and (words[idx].score <= best.score)))) or
+                (not reads(units[0], head)) or (not reads(units[1], tail)) then
+            begin
+                Continue;
+            end;
+            best := words[idx];
+            best.text := text;
+            best_frequency := frequency;
+            found := True;
+        end;
+    end;
+    if found then
+    begin
+        m_split_syllable_word := [best];
+        m_split_syllable_word_key := key;
+    end;
+end;
+
 // The single-syllable page orders and filters a syllable's own candidates
 // with the partials of a missing apostrophe in mind (xi'an: 西 + an), and it
 // took the split partials for those: 书|a went first on the page of "shua"
@@ -6492,6 +6751,40 @@ begin
     Result := trim_left_context_to_sentence(value, c_context_model_max_len);
 end;
 
+// The end of a text as the LM reads it before a Tab continuation: sentence
+// ends kept (the model has the line break; a tab is a space to it).
+function tab_context_tail(const value: string): string;
+begin
+    Result := StringReplace(value, #13#10, #10, [rfReplaceAll]);
+    Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
+    Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
+    if Length(Result) > c_tab_context_chars then
+        Result := Copy(Result, Length(Result) - c_tab_context_chars + 1, c_tab_context_chars);
+    // Never begin inside a surrogate pair.
+    if (Result <> '') and (Ord(Result[1]) >= $DC00) and (Ord(Result[1]) <= $DFFF) then
+        Delete(Result, 1, 1);
+end;
+
+// The text a Tab continuation is read after: what stands before the input in
+// the document (or what the session put there), then the part of the input
+// already confirmed.
+function TncEngine.tab_left_text: string;
+begin
+    if nc_long_ablated(la_tab_context) then
+    begin
+        Result := m_left_context;
+        if m_segment_left_context <> '' then
+            Result := m_segment_left_context
+        else if m_external_left_context <> '' then
+            Result := m_external_left_context;
+        Exit(trim_left_context_to_sentence(Result, 12));
+    end;
+    Result := m_session_left_text;
+    if m_external_left_text <> '' then
+        Result := m_external_left_text;
+    Result := tab_context_tail(Result + m_confirmed_text);
+end;
+
 procedure TncEngine.set_punctuation_preceding_char(const value: Char);
 begin
     // Per-key hint from TSF, never inferred from document or committed text.
@@ -6536,6 +6829,7 @@ begin
     if document_key <> m_left_context_document_key then
     begin
         m_left_context := '';
+        m_session_left_text := '';
         m_left_context_document_key := document_key;
     end;
     if m_document_context_model <> nil then
@@ -6554,6 +6848,9 @@ begin
                 m_document_context_model.semantic_tail);
         end;
     end;
+    m_external_left_tail := Copy(left_context,
+        Max(1, Length(left_context) - c_address_input_max_length + 1), MaxInt);
+    m_external_left_text := tab_context_tail(left_context);
     next_context := trim_left_context_to_sentence(left_context,
         c_left_context_max_len);
     if m_external_left_context <> next_context then
@@ -7324,6 +7621,8 @@ type
         score: Integer;
     end;
 var
+    typed_texts: TArray<string>;
+    rereads: TArray<Boolean>;
     completion_candidates: TncCandidateList;
     completion_sources: TArray<Integer>;
     corrected_prefix: Boolean;
@@ -7351,6 +7650,7 @@ var
     top1_uncontested: Boolean;
     whole_entry: Boolean;
     request_phonetic_only: Boolean;
+    tab_second_text, tab_second_path: string;
     context_lm_ok: Boolean;
     anchor_segment_count: Integer;
     anchor_idx: Integer;
@@ -7797,6 +8097,9 @@ begin
     begin
         completion_candidates := m_visible_candidates_cache;
         completion_sources := Copy(m_visible_candidate_source_indices_cache);
+        if Trim(completion_candidates[0].comment) = '' then
+            tab_second_text := get_tab_second_text(Trim(completion_candidates[0].text),
+                tab_second_path);
         // The short-phrase stage's first phrase is a clause the user may
         // commit; a continuation starts from its draft for the beginning of
         // a sentence.
@@ -7903,7 +8206,9 @@ begin
     query_syllable_text := build_query_syllable_text;
     // Text continuation needs a stable exact suffix.  Phonetic repair is
     // specifically intended for cases where that suffix was decoded
-    // incorrectly, so it may run without one while keeping text recall off.
+    // incorrectly, so it may run without one; the decoded texts are then
+    // continued by the LM's next characters as well, which the Tab tree
+    // weighs like any other.
     request_phonetic_only := False;
     if (top1_anchor_path = '') and (query_syllable_text <> '') and
         (Length(syllables) >= 5) then
@@ -7937,8 +8242,7 @@ begin
         m_long_neural_completion_request.query_prefix := compact_query;
         m_long_neural_completion_request.query_syllables :=
             query_syllable_text;
-        m_long_neural_completion_request.context_text :=
-            trim_left_context_to_sentence(context_value, c_context_length);
+        m_long_neural_completion_request.context_text := tab_left_text;
         m_long_neural_completion_request.top1_text :=
             Trim(completion_candidates[top_index].text);
         m_long_neural_completion_request.top1_path := top_path;
@@ -7951,6 +8255,15 @@ begin
             m_long_neural_completion_request.top2_path := second_path;
             m_long_neural_completion_request.top2_anchor_path :=
                 top2_anchor_path;
+        end
+        else if (tab_second_text <> '') and (tab_second_path <> '') and
+            (tab_second_text <> m_long_neural_completion_request.top1_text) then
+        begin
+            // A short phrase without a second complete reading on the page:
+            // the stage's next draft is the other start.
+            m_long_neural_completion_request.top2_text := tab_second_text;
+            m_long_neural_completion_request.top2_path := tab_second_path;
+            m_long_neural_completion_request.top2_anchor_path := tab_second_path;
         end;
         if (m_char_lm <> nil) and m_char_lm_long_enabled and (not corrected_prefix) then
         begin
@@ -8118,12 +8431,26 @@ begin
         capture_scored_completion_pool;
     end;
 
+    // A continuation keeps the reading of the characters typed
+    // (text_rereads_typed_syllables).
+    typed_texts := nil;
+    for item_idx := 0 to High(syllables) do
+        typed_texts := typed_texts + [syllables[item_idx].text];
+    SetLength(rereads, Length(items));
+    if Length(Trim(completion_candidates[top_index].text)) = Length(typed_texts) then
+        for item_idx := 0 to High(items) do
+            rereads[item_idx] := m_dictionary.text_rereads_typed_syllables(
+                Trim(completion_candidates[top_index].text) + items[item_idx].value.suffix_text,
+                typed_texts);
+
     best_idx := -1;
     second_best_idx := -1;
     best_score := Low(Integer);
     second_best_score := Low(Integer);
     for item_idx := 0 to High(items) do
     begin
+        if rereads[item_idx] then
+            Continue;
         if (best_idx < 0) or (items[item_idx].score > best_score) then
         begin
             second_best_idx := best_idx;
@@ -8461,6 +8788,11 @@ var
 begin
     previous_completion := m_one_key_completion;
     previous_query_prefix := m_one_key_completion_query_prefix;
+    // A neural hint may stay while the next keys type on along it.
+    if (previous_completion.source in
+        [okcs_long_neural, okcs_typed_memory, okcs_syllable_completion]) and
+        (previous_completion.text <> '') then
+        m_tab_carry := previous_completion;
     clear_one_key_completion;
     if try_refresh_custom_phrase then Exit;
     if (not m_allow_one_key_completion_lookup) or (m_dictionary = nil) or
@@ -9416,11 +9748,10 @@ procedure TncEngine.prepare_fallback_continuation_request(
 const
     // Same floor as the long continuation request.
     c_min_syllables = 4;
-    c_context_length = 12;
 var
     syllables: TncPinyinParseResult;
     request: TncLongNeuralCompletionRequest;
-    query_syllable_text, syllable_text, context_value: string;
+    query_syllable_text, syllable_text: string;
     idx: Integer;
 begin
     // A short visible top (a word heading a four-syllable input) leaves no
@@ -9448,16 +9779,10 @@ begin
             query_syllable_text := query_syllable_text + '''';
         query_syllable_text := query_syllable_text + syllable_text;
     end;
-    if m_segment_left_context <> '' then
-        context_value := m_segment_left_context
-    else if m_external_left_context <> '' then
-        context_value := m_external_left_context
-    else
-        context_value := m_left_context;
     request := Default(TncLongNeuralCompletionRequest);
     request.query_prefix := normalize_pinyin_text(m_composition_text);
     request.query_syllables := query_syllable_text;
-    request.context_text := trim_left_context_to_sentence(context_value, c_context_length);
+    request.context_text := tab_left_text;
     request.top1_text := completion.text;
     request.top1_path := completion.path_text;
     request.top1_anchor_path := completion.path_text;
@@ -9488,6 +9813,31 @@ begin
     Result := project_validated_prefix_completion(m_one_key_completion);
 end;
 
+// A Tab hint that is the first candidate of the page adds nothing Space does
+// not do: "jiude" showed 就得 on the page and in the Tab area, where the
+// ranker kept the exact word over 就得到, and a word being typed ("zuixih")
+// showed 最喜欢 twice. Such a hint is not shown. The completion itself stays,
+// so Tab still commits it (a key typed by habit neither does nothing nor
+// leaves for the application) and the next key continues from it as before.
+// Not while the letters of the English slot are selected, which Space would
+// commit instead.
+function TncEngine.completion_repeats_first_candidate(
+    const completion: TncOneKeyCompletion): Boolean;
+var text: string;
+begin
+    Result := False;
+    if (completion.text = '') or m_raw_input_selected or
+        (completion.source in [okcs_custom_phrase, okcs_wubi, okcs_address]) or
+        (m_first_page_top_text = '') or (m_confirmed_text <> '') or
+        not SameText(m_first_page_top_composition_text, m_composition_text) or
+        not SameText(m_first_page_top_lookup_key, m_last_lookup_key) then
+        Exit;
+    text := Trim(completion.text);
+    if m_config.dictionary_variant = dv_traditional then
+        text := nc_simplified_to_traditional(text);
+    Result := text = m_first_page_top_text;
+end;
+
 function TncEngine.accept_one_key_completion: Boolean;
 var
     completion_text: string;
@@ -9506,6 +9856,18 @@ begin
         m_quick_input.pending_commit := True;
         m_wubi_commit_remaining := '';
         m_wubi_commit_explicit := False;
+        clear_one_key_completion;
+        Exit;
+    end;
+    // An address commits as completed and teaches nothing.
+    if m_one_key_completion.source = okcs_address then
+    begin
+        Result := m_one_key_completion.text <> '';
+        if not Result then Exit;
+        clear_one_key_completion_feedback_target;
+        set_pending_commit(m_one_key_completion.text, '', False, '', False, '', False,
+            False, '', True);
+        m_quick_input.pending_commit := True;
         clear_one_key_completion;
         Exit;
     end;
@@ -9554,7 +9916,8 @@ begin
     end
     else if (m_dictionary <> nil) and
         (not (m_one_key_completion.source in
-        [okcs_long_transition, okcs_long_neural, okcs_exact_tail_fallback])) and
+        [okcs_long_transition, okcs_long_neural, okcs_exact_tail_fallback,
+        okcs_typed_memory, okcs_syllable_completion])) and
         (m_one_key_completion_query_prefix <> '') and
         (completion_pinyin <> '') then
     begin
@@ -9564,7 +9927,8 @@ begin
     end;
     if m_one_key_completion.source in
         [okcs_long_transition, okcs_long_neural,
-        okcs_document_copy, okcs_exact_tail_fallback] then
+        okcs_document_copy, okcs_exact_tail_fallback, okcs_typed_memory,
+        okcs_syllable_completion] then
     begin
         clear_one_key_completion_feedback_target;
     end
@@ -9590,6 +9954,111 @@ begin
     clear_one_key_completion;
 end;
 
+// The hint's first word beyond the characters whose syllables are typed: what
+// the completion key with Shift commits, so that a hint right in its first
+// word and wrong behind it is still of use. False when that is the whole
+// hint (the key then takes it all).
+function TncEngine.one_key_completion_word(out word_text, word_pinyin: string): Boolean;
+var
+    completion: TncOneKeyCompletion;
+    syllables: TncPinyinParseResult;
+    segments: TArray<string>;
+    readings: TncOneKeyCompletionList;
+    unit_text, joined, segment: string;
+    typed, covered, word_end, idx: Integer;
+    ch: Char;
+    vowel: Boolean;
+begin
+    Result := False;
+    word_text := '';
+    word_pinyin := '';
+    if (m_dictionary = nil) or (not (m_one_key_completion.source in
+        [okcs_long_neural, okcs_long_transition, okcs_document_copy, okcs_typed_memory,
+        okcs_syllable_completion])) then
+        Exit;
+    completion := get_one_key_completion_for_commit;
+    if (completion.text = '') or (completion.path_text = '') then
+        Exit;
+    // The characters typed in full: the syllables before an unfinished one.
+    syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
+    typed := 0;
+    while typed < Length(syllables) do
+    begin
+        unit_text := normalize_pinyin_text(syllables[typed].text);
+        vowel := False;
+        for ch in unit_text do
+            vowel := vowel or CharInSet(ch, ['a', 'e', 'i', 'o', 'u', 'v']);
+        if (not vowel) or (not nc_is_canonical_pinyin_syllable(unit_text)) then
+            Break;
+        Inc(typed);
+    end;
+    segments := completion.path_text.Split([#3], TStringSplitOptions.ExcludeEmpty);
+    joined := '';
+    for segment in segments do
+        joined := joined + Trim(segment);
+    if joined <> completion.text then
+        Exit;
+    covered := 0;
+    word_end := 0;
+    for idx := 0 to High(segments) do
+    begin
+        Inc(covered, Length(Trim(segments[idx])));
+        if covered > typed then
+        begin
+            word_end := covered;
+            Break;
+        end;
+    end;
+    if (word_end <= 0) or (word_end >= Length(completion.text)) then
+        Exit;
+    word_text := Copy(completion.text, 1, word_end);
+    // The spelling without the words left out, where the dictionary reads them.
+    word_pinyin := normalize_pinyin_text(completion.full_pinyin);
+    covered := Length(completion.text);
+    for idx := High(segments) downto 0 do
+    begin
+        if covered <= word_end then
+            Break;
+        segment := Trim(segments[idx]);
+        Dec(covered, Length(segment));
+        if (word_pinyin <> '') and m_dictionary.lookup_words_starting_with(segment,
+            Length(segment), Length(segment), 1, readings) and (Length(readings) > 0) and
+            (readings[0].text = segment) and (readings[0].full_pinyin <> '') and
+            word_pinyin.EndsWith(normalize_pinyin_text(readings[0].full_pinyin)) then
+            SetLength(word_pinyin, Length(word_pinyin) -
+                Length(normalize_pinyin_text(readings[0].full_pinyin)))
+        else
+            word_pinyin := '';
+    end;
+    Result := True;
+end;
+
+function TncEngine.get_one_key_completion_word_length: Integer;
+var
+    word_text, word_pinyin: string;
+begin
+    Result := 0;
+    if one_key_completion_word(word_text, word_pinyin) then
+        Result := Length(word_text);
+end;
+
+function TncEngine.accept_one_key_completion_word: Boolean;
+var
+    word_text, word_pinyin: string;
+begin
+    if not one_key_completion_word(word_text, word_pinyin) then
+        Exit(accept_one_key_completion);
+    // Part of a hint is neither its acceptance nor its rejection, and like
+    // the whole hint it creates no user word.
+    clear_one_key_completion_feedback_target;
+    set_pending_commit(word_text, '', False, '', True, '', False,
+        False, '', True);
+    if word_pinyin <> '' then
+        m_pending_commit_query_key := word_pinyin;
+    clear_one_key_completion;
+    Result := True;
+end;
+
 function TncEngine.composition_reuses_earlier_keys: Boolean;
 begin
     Result := m_composition_built_incrementally and
@@ -9604,31 +10073,60 @@ var
     was_explicit: Boolean;
 begin
     was_explicit := m_quick_input.explicit_mode;
-    if m_composition_display_text = '' then m_quick_input.explicit_entry := False;
+    if m_composition_display_text = '' then
+    begin
+        m_quick_input.explicit_entry := False;
+        m_quick_input.address_after_at := False;
+        m_quick_input.address_after_word := False;
+    end;
     kind := qik_none;
+    m_quick_input.address_before := '';
+    // An address is kept as typed in every scheme, Wubi's too (issue #39).
     // u, i and v begin Wubi codes: in the mixed scheme a command takes Shift.
-    if (m_config.input_mode = im_chinese) and (m_confirmed_text = '') and
-        (m_quick_input.explicit_entry or not wubi_active) then
-        kind := nc_quick_input_kind(m_composition_display_text,
-            m_config.pinyin_input_scheme, m_quick_input.explicit_entry);
+    if (m_config.input_mode = im_chinese) and (m_confirmed_text = '') then
+    begin
+        if nc_is_address_input(m_composition_display_text) or
+            continues_document_address or
+            (m_quick_input.address_after_word and
+            (Pos('.', m_composition_display_text) > 0) and
+            nc_is_address_continuation(m_composition_display_text)) then
+            kind := qik_address
+        else if m_quick_input.explicit_entry or not wubi_active then
+            kind := nc_quick_input_kind(m_composition_display_text,
+                m_config.pinyin_input_scheme, m_quick_input.explicit_entry);
+    end;
     m_quick_input.explicit_mode := m_quick_input.explicit_entry and
         (kind in [qik_symbols, qik_number, qik_symbol_prefix]);
-    if m_quick_input.explicit_mode then
+    if kind = qik_address then
+    begin
+        m_composition_text := m_composition_display_text;
+        // A code typed before the @ leaves no Wubi page behind.
+        m_wubi_page := False;
+        m_wubi_code := '';
+        m_wubi_additions := nil;
+        m_wubi_followers := nil;
+        m_wubi_abbreviation := False;
+    end
+    else if m_quick_input.explicit_mode then
         m_composition_text := m_composition_display_text
     else if was_explicit and is_shuangpin_input then
     begin
         // Incomplete commands such as Uj remain ordinary double-pinyin syllables.
         rebuild_shuangpin_composition_from_input_code;
     end;
+    // Entering an address clears pinyin's completion: Tab must not commit it.
     if m_quick_input.exclusive or
-        (kind in [qik_symbols, qik_number, qik_symbol_prefix]) then
+        (kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_address]) then
     begin
         clear_keystroke_decode_state;
         clear_one_key_completion;
     end;
     m_quick_input.kind := kind;
     m_quick_input.generated := nil;
-    if kind <> qik_none then
+    if kind = qik_address then
+        m_quick_input.generated := nc_quick_address_candidates(
+            m_composition_display_text, address_completions)
+    else if kind <> qik_none then
         m_quick_input.generated := nc_quick_input_candidates(m_composition_display_text,
             m_config.dictionary_variant = dv_traditional, Now);
     // Aliases only decorate the final ordinary pool. They never replace the
@@ -10165,6 +10663,161 @@ begin
     Result := True;
 end;
 
+// The first completion of an address being typed is its Tab completion.
+function TncEngine.try_refresh_address_completion: Boolean;
+var
+    completions: TArray<string>;
+begin
+    Result := False;
+    completions := address_completions;
+    if Length(completions) = 0 then
+    begin
+        if m_one_key_completion.source = okcs_address then
+            clear_one_key_completion;
+        Exit;
+    end;
+    if (m_one_key_completion.source <> okcs_address) or
+        (m_one_key_completion.text <> completions[0]) then
+    begin
+        clear_one_key_completion;
+        clear_one_key_completion_feedback_target;
+        m_one_key_completion.text := completions[0];
+        m_one_key_completion.source := okcs_address;
+    end;
+    Result := True;
+end;
+
+// The composition goes on with an address the document holds before it
+// (issue #39): one that ends at its @ or a dot of its domain (123456@ with the
+// digits typed into the document, then gmail), or the @ before letters that
+// began an address at their dot (address_after_at). Only the document's text
+// counts, as the host last read it: the engine's own commits miss what was
+// typed into the document around them.
+function TncEngine.continues_document_address: Boolean;
+var
+    before: string;
+begin
+    Result := False;
+    if not nc_is_address_continuation(m_composition_display_text) then
+        Exit;
+    if m_quick_input.address_after_at then
+    begin
+        // Backspace past the dot gives the keys back to pinyin.
+        if Pos('.', m_composition_display_text) = 0 then
+            Exit;
+        before := '@';
+    end
+    else
+        before := nc_address_before_input(m_external_left_tail);
+    if before = '' then
+        Exit;
+    m_quick_input.address_before := before;
+    Result := True;
+end;
+
+// The completions of the address being typed, as the input commits them.
+function TncEngine.address_completions: TArray<string>;
+begin
+    if m_quick_input.address_before <> '' then
+        Result := nc_address_completions_after(m_quick_input.address_before,
+            m_composition_display_text)
+    else if nc_is_address_input(m_composition_display_text) then
+        Result := nc_address_input_completions(m_composition_display_text)
+    else if m_quick_input.address_after_word then
+        Result := nc_word_address_completions(m_composition_display_text)
+    else
+        Result := nil;
+end;
+
+// A period after English typed in the composition stays in it (the user,
+// 2026-11-28): dot. goes on to dot.tang@gmail.com in one composition, which
+// Space, Enter or another mark commits as typed and Backspace past the period
+// gives back as letters.
+function TncEngine.keep_english_period(const text: string; const punct_char: Char): Boolean;
+begin
+    Result := (period_after_english(text, punct_char, '') = '.') and
+        (Length(text) < c_address_input_max_length);
+    if not Result then
+        Exit;
+    clear_pending_commit;
+    set_raw_input_selected_by_user(False);
+    m_composition_display_text := text + '.';
+    m_composition_text := m_composition_display_text;
+    m_quick_input.address_after_word := True;
+    build_candidates;
+end;
+
+// A dot after letters that read as no pinyin begins an address where the
+// document has an @ right before them (@ then gmail or qq, then the dot). A
+// mention's name reads as pinyin (@ zhangsan) and stays Chinese.
+function TncEngine.address_begins_after_at(const ch: Char): Boolean;
+var
+    letters: string;
+    idx: Integer;
+begin
+    Result := False;
+    if (ch <> '.') or (m_external_left_tail = '') or
+        (m_external_left_tail[Length(m_external_left_tail)] <> '@') then
+        Exit;
+    letters := LowerCase(m_composition_display_text);
+    if letters = '' then
+        Exit;
+    for idx := 1 to Length(letters) do
+        if (letters[idx] < 'a') or (letters[idx] > 'z') then
+            Exit;
+    Result := not nc_wubi_reads_full_pinyin(letters);
+end;
+
+// The period after English typed in the composition is the English one
+// (dot.tang@gmail.com): only the composition's text before the mark counts,
+// and a period typed without a composition keeps its rules.
+function TncEngine.period_after_english(const text: string; const punct_char: Char;
+    const punct_text: string): string;
+var
+    idx: Integer;
+    has_letter: Boolean;
+begin
+    Result := punct_text;
+    if (punct_char <> '.') or (text = '') or (m_confirmed_text <> '') or
+        m_config.full_width_mode then
+        Exit;
+    has_letter := False;
+    for idx := 1 to Length(text) do
+        case text[idx] of
+            'a'..'z', 'A'..'Z': has_letter := True;
+            '0'..'9': ;
+        else
+            Exit;
+        end;
+    if has_letter then
+        Result := '.';
+end;
+
+// The character a key adds to an address being typed: a letter as typed, a
+// digit (the row's or the keypad's) or one of the marks of addresses.
+function TncEngine.get_address_key_char(const key_code: Word;
+    const key_state: TncKeyState; out ch: Char): Boolean;
+var
+    normalized_char: Char;
+begin
+    ch := #0;
+    if key_state.ctrl_down or key_state.alt_down then
+        Exit(False);
+    if is_alpha_key(key_code, key_state, normalized_char, ch) then
+        Exit(True);
+    if (key_code >= Ord('0')) and (key_code <= Ord('9')) and not key_state.shift_down then
+        ch := Char(key_code)
+    else if (key_code >= VK_NUMPAD0) and (key_code <= VK_NUMPAD9) then
+        ch := Char(Ord('0') + key_code - VK_NUMPAD0)
+    else if key_code = VK_DECIMAL then
+        ch := '.'
+    else if key_code = VK_DIVIDE then
+        ch := '/'
+    else if not get_punctuation_char(key_code, key_state, ch) then
+        Exit(False);
+    Result := nc_is_address_char(ch);
+end;
+
 function TncEngine.try_wubi_auto_commit: Boolean;
 var
     entries: TncWubiEntries;
@@ -10484,6 +11137,7 @@ begin
     build_candidates_core;
     append_whole_key_readings;
     append_split_syllable_partials;
+    append_split_syllable_word;
     // A code that reads as pinyin where pinyin has nothing.
     if ((Length(m_wubi_additions) > 0) or (Length(m_wubi_followers) > 0)) and
         (Length(m_candidates) = 0) then
@@ -138871,13 +139525,42 @@ begin
     SetLength(source_indices, count);
 end;
 
+// A candidate's key on the pages: its text as the page shows it. The
+// traditional variant shows 昵 as 暱 (convert_page_to_traditional), and its
+// dictionary holds both, as it holds 虱 and 蝨: keyed by the dictionary's text,
+// the two stood in the frozen later pages as two candidates, and the page that
+// held both came one short, or two pages showed the same text.
+function TncEngine.page_candidate_key(const candidate: TncCandidate;
+    const normalized_tail: string): string;
+var
+    shown: TncCandidate;
+begin
+    if m_config.dictionary_variant <> dv_traditional then
+        Exit(nc_visible_candidate_key(candidate, normalized_tail));
+    shown := candidate;
+    shown.text := nc_simplified_to_traditional(candidate.text);
+    Result := nc_visible_candidate_key(shown, normalized_tail);
+end;
+
 procedure TncEngine.cache_visible_candidate_page(var candidates: TncCandidateList;
     var source_indices: TArray<Integer>; const page_size: Integer);
+var
+    pool_current: Boolean;
 begin
     if Length(candidates) <> Length(source_indices) then
         raise EArgumentException.Create('Visible candidate/source count mismatch');
     if m_config.dictionary_variant = dv_traditional then
+    begin
+        // The conversion writes what was shown back into the candidates. The
+        // frozen later pages stay current (each page is converted as it is
+        // shown): rebuilt from the candidates instead, the next page began at
+        // its index times the page size, and a page came short or a candidate
+        // came twice across it (nian, duo).
+        pool_current := long_visible_candidate_pool_cache_is_current(page_size);
         convert_page_to_traditional(candidates, source_indices);
+        if pool_current then
+            m_long_visible_candidate_pool_source_signature := get_candidate_state_signature;
+    end;
     m_visible_candidates_cache := Copy(candidates);
     m_visible_candidate_source_indices_cache := Copy(source_indices);
     m_visible_candidates_cache_composition_text := m_composition_text;
@@ -138886,6 +139569,14 @@ begin
     m_visible_candidates_cache_page_size := page_size;
     m_visible_candidates_cache_valid := True;
     m_exact_tail_completion_checked := False;
+    if m_page_index = 0 then
+    begin
+        m_first_page_top_text := '';
+        if (Length(candidates) > 0) and (Trim(candidates[0].comment) = '') then
+            m_first_page_top_text := Trim(candidates[0].text);
+        m_first_page_top_composition_text := m_composition_text;
+        m_first_page_top_lookup_key := m_last_lookup_key;
+    end;
     if (Length(candidates) = 0) or (m_selected_index < 0) then
         m_selected_index := 0
     else if m_selected_index >= Length(candidates) then
@@ -140288,6 +140979,25 @@ const
     // much above it (see the check of the completion below).
     c_yielding_completion_frequency = 200;
     c_yielding_completion_lead = 150;
+    // An entry of the input's length keeps the page only where someone writes
+    // it: "buheshi" kept 不合式 (one occurrence as a word in the general text)
+    // and 不/合适 (7,059) was not on the page. Where every such entry scores
+    // this little in the word frequencies of the general text and of
+    // conversation, and the keys spell a word that scores c_yielding_entry_lead
+    // above it, the stage runs with the page's first entry among its drafts.
+    // Its phrase goes first, the entry second, only when it is no such entry,
+    // holds such a word, and the corpus transitions hold the phrase's path
+    // and not the entry's. Without the transitions the novel of the official
+    // short set lost its own terms to pieced phrases (运维组 to 韵味足, 竞态条件
+    // to 静态条件: 31 and 22 cases), and with an LM lead of 3 nats instead the
+    // census still lost 64 keys, idioms typed whole among them (养痈遗患 to
+    // 仰泳一换, 惩一儆百 to 诚意敬拜), none of them a phrase the transitions
+    // hold. Of 1,099 such keys judged by general text frequencies,
+    // 130 yield under this rule and 128 yield to the more
+    // frequent text.
+    c_yielding_entry_frequency = 132;
+    c_yielding_entry_conversation = 100;
+    c_yielding_entry_lead = 150;
     // The parser keeps one reading of the letters; where they also read as
     // the same number of syllables another way ("henganjing": heng an jing,
     // and hen gan jing for 很干净), the drafts of that reading join the
@@ -140322,13 +141032,15 @@ var
     reading_cuts: TArray<TArray<TArray<Integer>>>;
     items: TncCandidateList;
     scores, plain_scores, corrected_scores: TArray<Single>;
-    judged: Boolean;
+    judged, misread: Boolean;
     best_plain: Single;
     best_index: Integer;
     order: TArray<Integer>;
     context, lm_context, key, draft, corrected, aligned, spelled, top_text: string;
     longer_text, longer_reading: string;
     longer_weight: Integer;
+    tab_start: string;
+    tab_second: Integer;
     validated: TncValidatedRepairPath;
     gain, lead, corrected_gap, behind: Single;
     alternatives: string;
@@ -140339,6 +141051,9 @@ var
     top_complete, context_free: Boolean;
     yielding_completion, typed_boundary: Boolean;
     completion_frequency: Integer;
+    yielding_entry, entry_vouched, phrase_vouched: Boolean;
+    entry_frequency: Integer;
+    rare_entries: TArray<string>;
 
     // Delphi evaluates Single operands in Double before the final assignment.
     function real_value(const value: Single): Double;
@@ -140451,6 +141166,9 @@ var
         for k := 0 to units - 1 do
             if not trusted[k] and
                 not m_dictionary.single_char_matches_pinyin(keys[k], text[k + 1]) then Exit;
+        // Nor is a text whose words read the keys otherwise, which the shared
+        // LM scores by what it says (先着地 for "xianzhede" says 着地, zhaodi).
+        if m_dictionary.text_misreads_typed_syllables(text, keys, parts) then Exit;
         drafts := drafts + [text];
         strong_chars := strong_chars + [strong_count];
         draft_readings := draft_readings + [reading];
@@ -140566,6 +141284,89 @@ var
                 (m_dictionary.get_word_frequency_score(tail_text) >=
                 completion_frequency + c_yielding_completion_lead) then
                 Exit(True);
+        end;
+    end;
+
+    // Whether an entry of the input's length is one hardly anyone writes.
+    function is_rare_entry(const text: string): Boolean;
+    begin
+        Result := (m_dictionary.get_word_frequency_score(text) <= c_yielding_entry_frequency) and
+            (m_dictionary.get_conversation_frequency_score(text) <= c_yielding_entry_conversation);
+    end;
+
+    // Whether the keys spell, in one of the readings, a word of two characters
+    // or more, no part of the rare entry, that scores c_yielding_entry_lead
+    // above it: without one no phrase of the stage could take the page, and
+    // the model is not asked (nor is it without the word frequency table).
+    function word_in_input_above_entry: Boolean;
+    var r, start, count, k: Integer;
+        span, text: string;
+        span_items: TncCandidateList;
+    begin
+        Result := False;
+        for r := 0 to High(readings) do
+            for count := units downto 2 do
+                for start := 0 to units - count do
+                begin
+                    span := '';
+                    for k := start to start + count - 1 do span := span + readings[r][k];
+                    if not m_dictionary.lookup_isolated_exact_component(span, span_items) then
+                        Continue;
+                    for k := 0 to High(span_items) do
+                    begin
+                        text := Trim(span_items[k].text);
+                        if (Trim(span_items[k].comment) = '') and
+                            (get_candidate_text_unit_count(text) = count) and
+                            (Pos(text, top_text) = 0) and
+                            (m_dictionary.get_word_frequency_score(text) >=
+                            entry_frequency + c_yielding_entry_lead) then
+                            Exit(True);
+                    end;
+                end;
+    end;
+
+    // Whether a phrase holds a word of two characters or more, no part of the
+    // rare entry, that scores c_yielding_entry_lead above it (不合适 holds 合适).
+    function phrase_holds_word_above_entry(const text: string): Boolean;
+    var start, size: Integer;
+        part: string;
+    begin
+        Result := False;
+        for size := 2 to Length(text) do
+            for start := 1 to Length(text) - size + 1 do
+            begin
+                part := Copy(text, start, size);
+                if (Pos(part, top_text) = 0) and
+                    (m_dictionary.get_word_frequency_score(part) >=
+                    entry_frequency + c_yielding_entry_lead) then
+                    Exit(True);
+            end;
+    end;
+
+    // Whether the corpus transitions hold a path of the input that could take
+    // the rare entry's place (no entry, holding such a word) and not the
+    // entry's own: without one the stage keeps the entry whatever the model
+    // says, and the model is not asked.
+    function transitions_hold_phrase_above_entry: Boolean;
+    var paths: TncPairPathEvidenceList;
+        k, r: Integer;
+        text: string;
+        rare: Boolean;
+    begin
+        Result := False;
+        if not m_dictionary.get_exact_pair_path_evidence(query, paths) then
+            Exit;
+        for k := 0 to High(paths) do
+        begin
+            text := StringReplace(StringReplace(paths[k].encoded_path, #3, '',
+                [rfReplaceAll]), '|', '', [rfReplaceAll]);
+            if text = top_text then
+                Exit(False);
+            rare := False;
+            for r := 0 to High(rare_entries) do
+                if rare_entries[r] = text then rare := True;
+            if (not rare) and phrase_holds_word_above_entry(text) then
+                Result := True;
         end;
     end;
 
@@ -140954,12 +141755,24 @@ begin
     end;
     longer_text := '';
     longer_weight := 0;
+    yielding_entry := False;
+    entry_frequency := 0;
+    rare_entries := nil;
     if m_dictionary.lookup_isolated_exact_component(query, items) then
         for index := 0 to High(items) do
             if Trim(items[index].comment) <> '' then
                 Continue
             else if get_candidate_text_unit_count(Trim(items[index].text)) = units then
             begin
+                if not nc_long_ablated(la_short_phrase_rare_entry) and
+                    is_rare_entry(Trim(items[index].text)) then
+                begin
+                    yielding_entry := True;
+                    rare_entries := rare_entries + [Trim(items[index].text)];
+                    entry_frequency := Max(entry_frequency,
+                        m_dictionary.get_word_frequency_score(Trim(items[index].text)));
+                    Continue;
+                end;
                 if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=entry]';
                 Exit;
             end
@@ -140997,6 +141810,21 @@ begin
         if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=top]';
         Exit;
     end;
+    // Rare entries yield from the first place of the page only, and the
+    // stage then writes no longer word read another way.
+    if yielding_entry then
+    begin
+        longer_text := '';
+        other := -1;
+        if top_complete then
+            for index := 0 to High(rare_entries) do
+                if rare_entries[index] = top_text then other := index;
+        if other < 0 then
+        begin
+            if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=entry]';
+            Exit;
+        end;
+    end;
     // The keys spell a dictionary word of one syllable more, read another
     // way: "shujuanquan" as shu ju an quan (数据安全) where the parser reads
     // shu juan quan. The word goes first, as an entry of the input's length
@@ -141016,6 +141844,12 @@ begin
     // pinyin spells every syllable with its own two keys).
     readings := [keys];
     if m_config.pinyin_input_scheme = pis_full_pinyin then collect_readings(0, nil);
+    if yielding_entry and not (word_in_input_above_entry and
+        transitions_hold_phrase_above_entry) then
+    begin
+        if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=entry]';
+        Exit;
+    end;
     // A word of the input's length that reads the last syllable as a longer
     // one stays as well: the word the dictionary completes while the user is
     // still typing it (体重秤 at "ti zhong chen", on the way to "cheng"; 我感觉 at
@@ -141053,6 +141887,11 @@ begin
     if yielding_completion and (key = m_short_phrase_refused_key) then
     begin
         if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=completion]';
+        Exit;
+    end;
+    if yielding_entry and (key = m_short_phrase_refused_key) then
+    begin
+        if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=entry]';
         Exit;
     end;
     if (key = m_short_phrase_key) and (Length(m_short_phrase_texts) > 0) then
@@ -141280,6 +142119,11 @@ begin
         except
             Exit;
         end;
+        // A text of the correction that reads the keys otherwise keeps the
+        // draft, as a draft that does is none (text_misreads_typed_syllables).
+        misread := (rc = 1) and (Length(corrected) = units) and (corrected <> draft) and
+            m_dictionary.text_misreads_typed_syllables(corrected, readings[chosen_reading], nil);
+        if misread then rc := 0;
         // How far the shared LM itself rates the correction's text below its
         // draft, when that text was one of the drafts (-1: it was not).
         corrected_gap := -1;
@@ -141337,10 +142181,10 @@ begin
             for index := 0 to High(draft_parts[order[0]]) do
                 prefix := prefix + IntToStr(draft_parts[order[0]][index]);
             m_short_phrase_debug := Format(
-                '[sphrase rc=%d gain=%.2f n=%d lm=%d top=%d lead=%.2f cgap=%.2f alts=%s draft=%s text=%s reading=%d/%d cut=%s syl=%s judged=%d]',
+                '[sphrase rc=%d gain=%.2f n=%d lm=%d top=%d lead=%.2f cgap=%.2f alts=%s draft=%s text=%s reading=%d/%d cut=%s syl=%s judged=%d misread=%d]',
                 [rc, gain, Length(drafts), scored, Ord(top_complete), lead, corrected_gap,
                 alternatives, draft, corrected, chosen_reading, Length(readings), prefix, spelled,
-                Ord(judged)]);
+                Ord(judged), Ord(misread)]);
         end;
         // Without the model's answer nothing is written into the page.
         if rc < 0 then Exit;
@@ -141386,6 +142230,40 @@ begin
             if m_config.debug_mode then m_short_phrase_debug := '[sphrase skip=completion]';
             Exit;
         end;
+        // The rare entry keeps the page unless the stage's phrase is none of
+        // the input's entries and holds a common word; the entry follows it.
+        if yielding_entry then
+        begin
+            // Whether the corpus transitions hold the paths of the phrase and
+            // of the entry, both drafts.
+            entry_vouched := True;
+            phrase_vouched := False;
+            for index := 0 to High(drafts) do
+            begin
+                if drafts[index] = top_text then
+                    entry_vouched := vouched[index];
+                if drafts[index] = shown[0] then
+                    phrase_vouched := vouched[index];
+            end;
+            if m_config.debug_mode then
+                m_short_phrase_debug := m_short_phrase_debug +
+                    Format('[sphrase vouched=%d/%d]', [Ord(phrase_vouched), Ord(entry_vouched)]);
+            other := -1;
+            for index := 0 to High(rare_entries) do
+                if rare_entries[index] = shown[0] then other := index;
+            if (other >= 0) or entry_vouched or (not phrase_vouched) or
+                not phrase_holds_word_above_entry(shown[0]) then
+            begin
+                m_short_phrase_refused_key := key;
+                if m_config.debug_mode then
+                    m_short_phrase_debug := m_short_phrase_debug + '[sphrase entry=kept]';
+                Exit;
+            end;
+            shown := [shown[0], top_text];
+            shown_paths := [shown_paths[0], ''];
+            if m_config.debug_mode then
+                m_short_phrase_debug := m_short_phrase_debug + '[sphrase entry=yields]';
+        end;
         // A Tab continuation goes on from the input as the beginning of a
         // sentence, where the comma is wrong: without it the Tab benchmark
         // had 3887 hits instead of 3754 (with it at half weight about 3830),
@@ -141394,6 +142272,10 @@ begin
         // from the draft the LM prefers without it.
         m_short_phrase_tab_text := '';
         m_short_phrase_tab_path := '';
+        m_short_phrase_tab_second := '';
+        m_short_phrase_tab_second_reading := '';
+        m_short_phrase_tab_second_path := '';
+        m_short_phrase_tab_second_checked := False;
         if scored > 0 then
         begin
             other := 0;
@@ -141408,6 +142290,25 @@ begin
                     m_short_phrase_tab_text := drafts[other];
                     m_short_phrase_tab_path := validated.segment_path;
                 end;
+            end;
+            // The Tab may also start from the draft the LM prefers next
+            // without the comma: a start that is wrong is often the second
+            // of two drafts close together.
+            if m_short_phrase_tab_text <> '' then
+                tab_start := m_short_phrase_tab_text
+            else
+                tab_start := shown[0];
+            tab_second := -1;
+            for index := 0 to High(drafts) do
+                if (drafts[index] <> tab_start) and
+                    (nc_char_lm_code_point_count(drafts[index]) =
+                    nc_char_lm_code_point_count(tab_start)) and
+                    ((tab_second < 0) or (plain_scores[index] > plain_scores[tab_second])) then
+                    tab_second := index;
+            if tab_second >= 0 then
+            begin
+                m_short_phrase_tab_second := drafts[tab_second];
+                m_short_phrase_tab_second_reading := reading_pinyin(draft_readings[tab_second]);
             end;
         end;
         m_short_phrase_key := key;
@@ -155584,10 +156485,55 @@ begin
     m_pending_commit_query_key := '';
 end;
 
+// What was typed goes into the memory of typed text (nc_typed_memory): each
+// run of the text before the input and the committed text that the commit
+// reaches into, its committed characters as the new ones. The text before
+// the input is the document's as reported, else what the session put there.
+procedure TncEngine.learn_typed_text(const committed_text: string);
+const
+    c_before_chars = 40;
+var
+    before, stream: string;
+    first_new, start, position: Integer;
+begin
+    if (not m_config.tab_memory) or nc_long_ablated(la_tab_memory) or (m_dictionary = nil) or
+        (committed_text = '') or (m_config.input_mode <> im_chinese) then
+        Exit;
+    before := m_session_left_text;
+    if m_external_left_text <> '' then
+        before := m_external_left_text;
+    if Length(before) > c_before_chars then
+        before := Copy(before, Length(before) - c_before_chars + 1, c_before_chars);
+    stream := before + committed_text;
+    first_new := Length(before) + 1;
+    start := 0;
+    for position := 1 to Length(stream) + 1 do
+    begin
+        if (position <= Length(stream)) and nc_typed_memory_char(stream[position]) then
+        begin
+            if start = 0 then
+                start := position;
+            Continue;
+        end;
+        // A run ends here; it is learned when the commit reached into it.
+        if (start > 0) and (position - 1 >= first_new) then
+            m_dictionary.learn_typed_run(Copy(stream, start, position - start),
+                Max(1, first_new - start + 1));
+        start := 0;
+    end;
+end;
+
+procedure TncEngine.debug_note_typed_text(const text: string);
+begin
+    learn_typed_text(text);
+    update_left_context(text);
+end;
+
 procedure TncEngine.update_left_context(const committed_text: string);
 var
     next_context: string;
 begin
+    m_session_left_text := tab_context_tail(m_session_left_text + committed_text);
     next_context := trim_left_context_to_sentence(m_left_context +
         committed_text, c_left_context_max_len);
     if next_context = '' then
@@ -157568,6 +158514,62 @@ begin
         Exit(True);
     end;
 
+    // An address being typed (issue #39) takes its characters as typed, and
+    // Enter and Backspace act on what was typed; Space, a click and Tab commit
+    // the selected candidate or the completion as for quick input, and any
+    // other mark commits it with the mark.
+    if m_quick_input.kind = qik_address then
+    begin
+        if get_address_key_char(key_code, key_state, key_char) then
+        begin
+            clear_pending_commit;
+            if Length(m_composition_display_text) < c_address_input_max_length then
+            begin
+                m_composition_display_text := m_composition_display_text + key_char;
+                m_composition_text := m_composition_display_text;
+                build_candidates;
+            end;
+            Exit(True);
+        end;
+        if key_code = VK_RETURN then
+        begin
+            set_pending_commit(m_composition_display_text, '', False, '', False, '',
+                False, False, '', True);
+            m_quick_input.pending_commit := True;
+            Exit(True);
+        end;
+        if key_code = VK_BACK then
+        begin
+            clear_pending_commit;
+            Delete(m_composition_display_text, Length(m_composition_display_text), 1);
+            if nc_is_address_input(m_composition_display_text) then
+                m_composition_text := m_composition_display_text
+            else if is_shuangpin_input and not m_quick_input.explicit_mode then
+                rebuild_shuangpin_composition_from_input_code
+            else
+                // The keys as pinyin again (the letters' case is the display's).
+                m_composition_text := LowerCase(m_composition_display_text);
+            build_candidates;
+            Exit(True);
+        end;
+    end
+    else if (m_composition_display_text <> '') and (m_confirmed_text = '') and
+        get_punctuation_char(key_code, key_state, punct_char) and
+        (nc_address_input_begins(m_composition_display_text, punct_char) or
+        address_begins_after_at(punct_char)) then
+    begin
+        // @ after letters, . after www, : after http, https, ftp or mailto;
+        // or . after letters that read as no pinyin, an @ of the document
+        // before them.
+        if not nc_address_input_begins(m_composition_display_text, punct_char) then
+            m_quick_input.address_after_at := True;
+        clear_pending_commit;
+        m_composition_display_text := m_composition_display_text + punct_char;
+        m_composition_text := m_composition_display_text;
+        build_candidates;
+        Exit(True);
+    end;
+
     if m_composition_text <> '' then
     begin
         normalize_page_and_selection;
@@ -157665,6 +158667,14 @@ begin
     end;
 
     if (m_one_key_completion.text <> '') and
+        nc_one_key_completion_word_matches(m_config.one_key_completion_key,
+        key_code, key_state) then
+    begin
+        Result := accept_one_key_completion_word;
+        Exit;
+    end;
+
+    if (m_one_key_completion.text <> '') and
         nc_one_key_completion_matches(m_config.one_key_completion_key,
         key_code, key_state) then
     begin
@@ -157732,7 +158742,11 @@ begin
                     if m_raw_input_selected then
                     begin
                         note_raw_input_choice;
-                        set_pending_commit(get_raw_composition_commit_text + punct_text,
+                        commit_text := get_raw_composition_commit_text;
+                        if keep_english_period(commit_text, punct_char) then
+                            Exit(True);
+                        set_pending_commit(commit_text + period_after_english(
+                            commit_text, punct_char, punct_text),
                             '', False, '', False, '', False, False, '', True);
                         Exit(True);
                     end;
@@ -157776,7 +158790,10 @@ begin
                     end
                     else
                     begin
-                        commit_text := candidate.text + punct_text;
+                        if keep_english_period(candidate.text, punct_char) then
+                            Exit(True);
+                        commit_text := candidate.text + period_after_english(
+                            candidate.text, punct_char, punct_text);
                         set_pending_commit(commit_text, '',
                             ((not is_fuzzy_pinyin_active) or
                             (candidate.fuzzy_cost <= 0)) and
@@ -186860,7 +187877,7 @@ var
                         cdk_lm_compound;
                 end;
 
-                candidate_key_local := nc_visible_candidate_key(normalized_candidate_local,
+                candidate_key_local := page_candidate_key(normalized_candidate_local,
                     normalize_pinyin_text(
                     Trim(normalized_candidate_local.comment)));
                 if (Trim(normalized_candidate_local.text) = '') or
@@ -187041,7 +188058,7 @@ var
                     singles_local[idx_local].has_dict_weight := False;
                     singles_local[idx_local].dict_weight := 0;
                     singles_local[idx_local].display_kind := cdk_default;
-                    key_local := nc_visible_candidate_key(singles_local[idx_local],
+                    key_local := page_candidate_key(singles_local[idx_local],
                         singles_local[idx_local].comment);
                     if seen_candidates_local.ContainsKey(key_local) then
                     begin
@@ -187551,7 +188568,7 @@ var
                 pool[idx] := Result[idx];
                 sources[idx] := visible_source_indices[idx];
                 emitted_visible_texts.AddOrSetValue(
-                    nc_visible_candidate_key(pool[idx], pool[idx].comment), True);
+                    page_candidate_key(pool[idx], pool[idx].comment), True);
             end;
             for idx := 0 to High(m_candidates) do
             begin
@@ -187559,7 +188576,7 @@ var
                 if Trim(value.text) = '' then Continue;
                 if (Trim(value.comment) <> '') and
                     complete_visible_texts.ContainsKey(LowerCase(Trim(value.text))) then Continue;
-                key := nc_visible_candidate_key(value, value.comment);
+                key := page_candidate_key(value, value.comment);
                 if emitted_visible_texts.ContainsKey(key) then Continue;
                 emitted_visible_texts.Add(key, True);
                 pool[count] := value;
@@ -187632,7 +188649,7 @@ var
                     sources := Copy(visible_source_indices);
                     for idx := 0 to High(pool) do
                         emitted_visible_texts.AddOrSetValue(
-                            nc_visible_candidate_key(pool[idx], pool[idx].comment), True);
+                            page_candidate_key(pool[idx], pool[idx].comment), True);
                 end;
                 filled := Length(pool);
                 SetLength(pool, filled + Length(m_long_visible_candidate_pool_cache));
@@ -187641,7 +188658,7 @@ var
                 begin
                     value := m_long_visible_candidate_pool_cache[idx];
                     if dropped(value) then Continue;
-                    key := nc_visible_candidate_key(value, value.comment);
+                    key := page_candidate_key(value, value.comment);
                     if emitted_visible_texts.ContainsKey(key) then Continue;
                     emitted_visible_texts.Add(key, True);
                     pool[filled] := value;
@@ -187659,7 +188676,7 @@ var
             if m_page_index <> 0 then Exit;
             for idx := 0 to count - 1 do
                 emitted_visible_texts.AddOrSetValue(
-                    nc_visible_candidate_key(Result[idx], Result[idx].comment), True);
+                    page_candidate_key(Result[idx], Result[idx].comment), True);
             for idx := 0 to High(m_candidates) do
             begin
                 if Length(Result) >= visible_page_size then Break;
@@ -187667,7 +188684,7 @@ var
                 if Trim(value.text) = '' then Continue;
                 if (Trim(value.comment) <> '') and
                     complete_visible_texts.ContainsKey(LowerCase(Trim(value.text))) then Continue;
-                key := nc_visible_candidate_key(value, value.comment);
+                key := page_candidate_key(value, value.comment);
                 if emitted_visible_texts.ContainsKey(key) then Continue;
                 emitted_visible_texts.Add(key, True);
                 Result := Result + [value];
@@ -187730,6 +188747,37 @@ var
                     m_candidates[source], source, visible_page_size, 0,
                     Min(Length(Result), visible_page_size - 1));
             end;
+        end;
+
+        // The common word a syllable's letters spell as two syllables
+        // (append_split_syllable_word: 你按 for nian) takes the last place of
+        // the first page, behind the syllable's characters; the page's last
+        // character goes to the next page. The word is put into the page and
+        // into the frozen later pages, not into the candidates: a change of
+        // the candidates would leave the later pages the short pool froze
+        // stale, and the pages rebuilt from the candidates instead leave out
+        // a split character that is also one of the syllable's own (藉|e of
+        // jie, 洗|an of xian).
+        procedure keep_visible_split_syllable_word;
+        var word: TncCandidate; idx, source: Integer;
+        begin
+            if (m_page_index <> 0) or (Length(m_split_syllable_word) = 0) or
+                (m_split_syllable_word_key <> LowerCase(m_composition_text)) or
+                (m_confirmed_text <> '') or (not is_single_full_syllable_composition) then Exit;
+            word := m_split_syllable_word[0];
+            source := -1;
+            for idx := 0 to High(m_candidates) do
+                if (Trim(m_candidates[idx].comment) = '') and
+                    (Trim(m_candidates[idx].text) = word.text) then
+                begin
+                    word := m_candidates[idx];
+                    source := idx;
+                    Break;
+                end;
+            // promote_char_lm_candidate moves it there from any other place,
+            // on the page and in the frozen pool.
+            promote_char_lm_candidate(Result, visible_source_indices, word, source,
+                visible_page_size, 0, Min(Length(Result), visible_page_size - 1));
         end;
     begin
         capture_supported_transition_top_local;
@@ -187931,6 +188979,7 @@ var
                 short_context_swapped := True;
             enforce_visible_fixed_top_candidate;
             keep_visible_whole_key_readings;
+            keep_visible_split_syllable_word;
             if (Length(Result) > 0) and
                 (Trim(Result[0].comment) = '') and
                 (get_candidate_text_unit_count(Trim(Result[0].text)) =
@@ -188890,6 +189939,13 @@ begin
     if try_refresh_custom_phrase then Exit(m_one_key_completion);
     if m_one_key_completion.source = okcs_custom_phrase then
         clear_one_key_completion;
+    if m_quick_input.kind = qik_address then
+    begin
+        if try_refresh_address_completion then Exit(m_one_key_completion);
+        Exit(Default(TncOneKeyCompletion));
+    end;
+    if m_one_key_completion.source = okcs_address then
+        clear_one_key_completion;
     // A page of Wubi entries alone has the Wubi completion or none, and so
     // has an empty code of initials (pinyin's otherwise); a code whose letters
     // read as pinyin has pinyin's.
@@ -188914,6 +189970,7 @@ begin
     end;
     refresh_visible_prefix_completion;
     refresh_exact_tail_completion;
+    refresh_partial_syllable_completion;
     Result := project_validated_prefix_completion(m_one_key_completion);
     if Result.text <> m_one_key_completion.text then
     begin
@@ -188927,19 +189984,31 @@ begin
     end
     else if m_tab_projection_shown.text <> '' then
         m_tab_projection_shown := Default(TncOneKeyCompletion);
+    if completion_repeats_first_candidate(Result) then
+        Result := Default(TncOneKeyCompletion);
 end;
 
 function TncEngine.get_long_neural_completion_request(
     out request: TncLongNeuralCompletionRequest): Boolean;
 begin
     request := Default(TncLongNeuralCompletionRequest);
+    // Beside a hint from what the user typed before the worker is asked as
+    // well: its answer may take that hint further (replaces_memory_hint).
     Result := m_has_long_neural_completion_request and
         ((m_one_key_completion.text = '') or
-        (m_one_key_completion.source in [okcs_long_transition, okcs_exact_tail_fallback])) and
+        (m_one_key_completion.source in
+        [okcs_long_transition, okcs_exact_tail_fallback, okcs_typed_memory]) or
+        // Beside a completion of the dictionary's only the questions whose
+        // answer can take its place (dictionary_hint_gives_way).
+        ((m_one_key_completion.source in [okcs_base_exact, okcs_transition]) and
+        (m_long_neural_completion_request.sure_next_only or
+        (m_long_neural_completion_request.partial_letters <> '')))) and
         (m_long_neural_completion_request.query_prefix <> '') and
-        (m_long_neural_completion_request.query_syllables <> '') and
+        (((m_long_neural_completion_request.partial_letters <> '') and
+        (Length(m_long_neural_completion_request.partial_chars) > 0)) or
+        ((m_long_neural_completion_request.query_syllables <> '') and
         (m_long_neural_completion_request.top1_text <> '') and
-        (m_long_neural_completion_request.top1_anchor_path <> '');
+        (m_long_neural_completion_request.top1_anchor_path <> '')));
     if Result then
     begin
         request := m_long_neural_completion_request;
@@ -188953,6 +190022,7 @@ const
     c_static_challenge_min_confidence: Single = -2.5;
     c_static_single_character_min_confidence: Single = 0.0;
 var
+    typed_syllables: TArray<string>;
     suffix_segments: TArray<string>;
     pinyin_segments: TArray<string>;
     base_text: string;
@@ -188993,8 +190063,10 @@ var
             right_value.top2_anchor_path);
     end;
 
-    // Phonetic-only requests keep the model's text recall off, but a next word
-    // the engine itself offered from the dictionary may continue top1.
+    // Phonetic-only requests keep the model's text recall off: a suffix that
+    // continues a decoded text as it stands is either the LM's next character
+    // (which the Tab tree weighs like any other) or a next word the engine
+    // itself offered from the dictionary.
     function is_dictionary_next_word: Boolean;
     var
         candidate_idx: Integer;
@@ -189083,39 +190155,10 @@ var
         Result := True;
     end;
 
-    // The LM's continuation after the suffix takes dictionary readings,
-    // longest words first, and ends before a character without a reading.
     procedure read_extension(var text, continuation, path: string);
-    var
-        value, segment: string;
-        readings: TncOneKeyCompletionList;
-        position, segment_length: Integer;
-        found: Boolean;
     begin
-        value := Trim(completion_result.extension);
-        if Length(value) > c_char_lm_tab_extend_max_chars then
-            Exit;
-        position := 1;
-        while position <= Length(value) do
-        begin
-            segment_length := Length(value) - position + 1;
-            found := False;
-            while (segment_length >= 1) and not found do
-            begin
-                segment := Copy(value, position, segment_length);
-                found := m_dictionary.lookup_words_starting_with(segment, segment_length,
-                    segment_length, 1, readings) and (Length(readings) > 0) and
-                    (readings[0].text = segment) and (readings[0].full_pinyin <> '');
-                if not found then
-                    Dec(segment_length);
-            end;
-            if not found then
-                Break;
-            text := text + segment;
-            continuation := continuation + readings[0].full_pinyin;
-            path := path + #3 + segment;
-            Inc(position, segment_length);
-        end;
+        read_tab_extension(completion_result.extension, c_char_lm_tab_extend_max_chars,
+            text, continuation, path);
     end;
 
     function trim_path_tail(const path_value: string;
@@ -189173,10 +190216,20 @@ var
         end;
     end;
 begin
+    if m_has_long_neural_completion_request and (request.partial_letters <> '') and
+        (m_long_neural_completion_request.query_prefix = request.query_prefix) then
+        m_debug_typed_share := completion_result.typed_share;
+    if completion_result.suffix_text = '' then
+        Exit(False);
+    if completion_result.partial then
+        Exit(apply_partial_syllable_completion(request, completion_result));
     Result := False;
     if (m_dictionary = nil) or
         ((m_one_key_completion.text <> '') and
-        (not (m_one_key_completion.source in [okcs_long_transition, okcs_exact_tail_fallback]))) or
+        (not (m_one_key_completion.source in
+        [okcs_long_transition, okcs_exact_tail_fallback, okcs_typed_memory])) and
+        (not ((m_one_key_completion.source in [okcs_base_exact, okcs_transition]) and
+        request.sure_next_only))) or
         (not m_has_long_neural_completion_request) or
         (not same_request(request, m_long_neural_completion_request)) or
         (m_long_neural_completion_prefix_locked and
@@ -189187,6 +190240,7 @@ begin
         (completion_result.replace_units > 6) or
         (request.phonetic_only and
         (completion_result.replace_units = 0) and
+        (not completion_result.lm_next) and
         (not is_dictionary_next_word)) then
     begin
         Exit;
@@ -189318,6 +190372,14 @@ begin
     begin
         trimmed_anchor_path := trimmed_base_path;
     end;
+    // A continuation keeps the reading of the characters typed
+    // (text_rereads_typed_syllables): after 就得 for "jiudei" the LM writes 到.
+    typed_syllables := request.query_syllables.Split([''''], TStringSplitOptions.ExcludeEmpty);
+    if (Length(base_text) = Length(typed_syllables)) and
+        m_dictionary.text_rereads_typed_syllables(trimmed_base_text + suffix_text, typed_syllables) then
+    begin
+        Exit;
+    end;
     if SameText(m_one_key_completion.text,
         trimmed_base_text + suffix_text) and
         SameText(m_one_key_completion.full_pinyin,
@@ -189327,6 +190389,11 @@ begin
         // repaint when the model reaches the same completion.
         Exit;
     end;
+    if (not replaces_memory_hint(trimmed_base_text + suffix_text)) or
+        (not dictionary_hint_gives_way(trimmed_base_text + suffix_text,
+        Length(trimmed_base_text), completion_result.confidence,
+        request.context_text)) then
+        Exit;
 
     m_one_key_completion := Default(TncOneKeyCompletion);
     m_one_key_completion.anchor_text := trimmed_base_text;
@@ -189347,6 +190414,575 @@ begin
         completion_result.confidence * 1000.0);
     m_one_key_completion.prefix_anchored := True;
     m_one_key_completion.source := okcs_long_neural;
+    m_one_key_completion_query_prefix := request.query_prefix;
+    m_one_key_completion_score := m_one_key_completion.weight;
+    m_has_long_neural_completion_request := False;
+    Result := True;
+end;
+
+// What the user typed before is right more often than the model (six in ten
+// against two to five): the model's answer takes the place of a hint from
+// there only by going on from it.
+function TncEngine.replaces_memory_hint(const text: string): Boolean;
+begin
+    Result := (m_one_key_completion.source <> okcs_typed_memory) or
+        (m_one_key_completion.text = '') or
+        ((Length(text) > Length(m_one_key_completion.text)) and
+        text.StartsWith(m_one_key_completion.text));
+end;
+
+// A completion of the dictionary's gives way to the model's answer when the
+// model is sure enough of another character behind the typed ones: the
+// dictionary's word is then the less likely way on. With text before the input
+// (c_char_lm_judging_context characters) the model reads it and the
+// dictionary does not, and little sureness is enough
+// (c_char_lm_dictionary_yield_probability); without, the model's character
+// needs more (c_char_lm_dictionary_plain_yield_probability). It may answer
+// below either where the Tab area has nothing else. Where both go on with the
+// same character the dictionary's completion, a word, stays. A completion that
+// repeats the page's first candidate is not shown
+// (completion_repeats_first_candidate) and gives way to any answer: hidden, it
+// is no hint, and it had left the Tab area blank where the model was not sure
+// enough to take a shown word's place.
+function TncEngine.dictionary_hint_gives_way(const text: string;
+    const typed_chars: Integer; const confidence: Double;
+    const context_text: string): Boolean;
+var
+    least: Double;
+begin
+    if (m_one_key_completion.text = '') or
+        (not (m_one_key_completion.source in [okcs_base_exact, okcs_transition])) then
+        Exit(True);
+    if (not nc_long_ablated(la_tab_hidden_hint)) and
+        completion_repeats_first_candidate(m_one_key_completion) then
+        Exit(True);
+    if Length(context_text) >= c_char_lm_judging_context then
+        least := nc_char_lm_dictionary_yield_probability
+    else
+        least := nc_char_lm_dictionary_plain_yield_probability;
+    Result := (confidence >= least) and
+        (Length(text) > typed_chars) and
+        ((Length(m_one_key_completion.text) <= typed_chars) or
+        (m_one_key_completion.text[typed_chars + 1] <> text[typed_chars + 1]));
+end;
+
+// The LM's continuation after a suffix takes dictionary readings, longest
+// words first, and ends before a character without a reading. One longer
+// than the LM produces (max_chars) is ignored.
+procedure TncEngine.read_tab_extension(const extension: string; const max_chars: Integer;
+    var text, continuation, path: string);
+var
+    value, segment: string;
+    readings: TncOneKeyCompletionList;
+    position, segment_length: Integer;
+    found: Boolean;
+begin
+    value := Trim(extension);
+    if (m_dictionary = nil) or (Length(value) > max_chars) then
+        Exit;
+    position := 1;
+    while position <= Length(value) do
+    begin
+        segment_length := Length(value) - position + 1;
+        found := False;
+        while (segment_length >= 1) and not found do
+        begin
+            segment := Copy(value, position, segment_length);
+            found := m_dictionary.lookup_words_starting_with(segment, segment_length,
+                segment_length, 1, readings) and (Length(readings) > 0) and
+                (readings[0].text = segment) and (readings[0].full_pinyin <> '');
+            if not found then
+                Dec(segment_length);
+        end;
+        if not found then
+            Break;
+        text := text + segment;
+        continuation := continuation + readings[0].full_pinyin;
+        path := path + #3 + segment;
+        Inc(position, segment_length);
+    end;
+end;
+
+// A syllable still being typed (section 27 of
+// tools/MODEL_CONSOLIDATION_EXECUTION.md). At a syllable end the page's first
+// whole reading is remembered; at a key inside the next syllable the Tab
+// worker is asked which character the letters begin, after that reading, and
+// the hint of the key before stays while the keys type on along it. What the
+// page's own first candidate makes of the unfinished syllable (an initial
+// read as a word of its own) is no base for a continuation: the hints from it
+// were right 7 times in a hundred (302 official sentences typed key by key).
+// The hint that stays takes the place of a completion of the dictionary's the
+// new key brings only as the worker's answer would (dictionary_hint_gives_way):
+// staying, it had held off right completions (build h5 of round 3, six keys
+// of its crowding audit; a reviewer found it in the code).
+procedure TncEngine.refresh_partial_syllable_completion;
+const
+    c_base_limit = 4;
+    // A hint has to save two letters at least.
+    c_min_saved_letters = 2;
+var
+    syllables: TncPinyinParseResult;
+    key, letters, base_query, base_syllables, compact_query, unit_text: string;
+    base, whole, before: TncTabBase;
+    request: TncLongNeuralCompletionRequest;
+    idx, count, complete, other: Integer;
+    longer, remembered, whole_read, asked, lexical, kept: Boolean;
+
+    // A syllable as full pinyin types it: the bare m, n, ng and r are the
+    // beginnings of others here.
+    function typed_syllable(const value: string): Boolean;
+    var
+        ch: Char;
+    begin
+        Result := False;
+        if not nc_is_canonical_pinyin_syllable(value) then
+            Exit;
+        for ch in value do
+            if CharInSet(ch, ['a', 'e', 'i', 'o', 'u', 'v']) then
+                Exit(True);
+    end;
+
+    // Whether the hint of the key before may keep the Tab area over the
+    // completion of the dictionary's in it: as the worker's answer, at the
+    // confidence it was shown with, after typed_chars characters. A hint of
+    // what the user typed before keeps it, as it does at its own key.
+    function carry_holds(const typed_chars: Integer): Boolean;
+    begin
+        Result := (not lexical) or nc_long_ablated(la_tab_carry_yield) or
+            (m_tab_carry.source = okcs_typed_memory) or
+            dictionary_hint_gives_way(m_tab_carry.text, typed_chars,
+            m_tab_carry.weight / 1000.0, tab_left_text);
+    end;
+
+begin
+    if nc_long_ablated(la_tab_partial_syllable) or (m_dictionary = nil) or (m_char_lm = nil) or
+        (not m_char_lm_long_enabled) or (not m_allow_one_key_completion_lookup) or
+        (m_config.input_mode <> im_chinese) or (m_confirmed_text <> '') or
+        m_has_pending_commit or (m_page_index <> 0) or is_shuangpin_input or
+        is_fuzzy_pinyin_active or (m_quick_input.kind <> qik_none) or m_wubi_page or
+        m_raw_input_selected or (Pos('''', m_composition_text) > 0) or
+        (not visible_candidates_cache_is_current(get_candidate_page_size)) or
+        (Length(m_visible_candidates_cache) <> Length(m_visible_candidate_source_indices_cache)) then
+        Exit;
+    key := m_composition_text + #1 + m_last_lookup_key;
+    if key = m_partial_completion_key then
+        Exit;
+    m_partial_completion_key := key;
+    m_debug_typed_share := -1.0;
+    syllables := get_effective_compact_pinyin_syllables(m_composition_text, False);
+    count := Length(syllables);
+    if count = 0 then
+        Exit;
+    compact_query := normalize_pinyin_text(m_composition_text);
+    complete := 0;
+    base_query := '';
+    base_syllables := '';
+    while complete < count do
+    begin
+        unit_text := normalize_pinyin_text(syllables[complete].text);
+        if not typed_syllable(unit_text) then
+            Break;
+        base_query := base_query + unit_text;
+        if base_syllables <> '' then
+            base_syllables := base_syllables + '''';
+        base_syllables := base_syllables + unit_text;
+        Inc(complete);
+    end;
+    if base_query + Copy(compact_query, Length(base_query) + 1, MaxInt) <> compact_query then
+        Exit;
+
+    if complete = count then
+    begin
+        // A syllable end: the first whole reading is what a later key's
+        // unfinished syllable continues.
+        base := Default(TncTabBase);
+        if m_has_long_neural_completion_request and
+            (m_long_neural_completion_request.partial_letters = '') and
+            (m_long_neural_completion_request.query_prefix = compact_query) and
+            (get_candidate_text_unit_count(m_long_neural_completion_request.top1_text) = count) then
+        begin
+            base.text := m_long_neural_completion_request.top1_text;
+            base.path := m_long_neural_completion_request.top1_path;
+            base.anchor_path := m_long_neural_completion_request.top1_anchor_path;
+        end
+        else
+            for idx := 0 to High(m_visible_candidates_cache) do
+                if (Trim(m_visible_candidates_cache[idx].comment) = '') and
+                    (Trim(m_visible_candidates_cache[idx].text) <> '') and
+                    (get_candidate_text_unit_count(Trim(m_visible_candidates_cache[idx].text)) = count) then
+                begin
+                    base.text := Trim(m_visible_candidates_cache[idx].text);
+                    base.path := Trim(get_segment_path_for_candidate(m_visible_candidates_cache[idx],
+                        m_visible_candidate_source_indices_cache[idx]));
+                    if get_tab_start_text(base.text) <> base.text then
+                    begin
+                        base.text := m_short_phrase_tab_text;
+                        base.path := m_short_phrase_tab_path;
+                    end;
+                    Break;
+                end;
+        whole_read := (base.text <> '') and (Length(base.text) = count);
+        if whole_read then
+        begin
+            if base.path = '' then
+                base.path := base.text;
+            if base.anchor_path = '' then
+                base.anchor_path := base.path;
+            base.query := compact_query;
+            base.syllables := base_syllables;
+            whole := base;
+            other := 0;
+            for idx := 0 to High(m_tab_bases) do
+                if m_tab_bases[idx].query <> base.query then
+                begin
+                    m_tab_bases[other] := m_tab_bases[idx];
+                    Inc(other);
+                end;
+            SetLength(m_tab_bases, other);
+            if Length(m_tab_bases) >= c_base_limit then
+                Delete(m_tab_bases, 0, Length(m_tab_bases) - c_base_limit + 1);
+            m_tab_bases := m_tab_bases + [base];
+
+            // What the user typed before goes on from this reading.
+            if try_typed_memory_completion(base, compact_query, '') then
+                Exit;
+        end;
+
+        // The user's own entries, custom phrases and the document's text are
+        // lanes of their own. A completion of the dictionary's stays until
+        // the model is sure enough of another character
+        // (dictionary_hint_gives_way).
+        lexical := (m_one_key_completion.text <> '') and
+            (m_one_key_completion.source in [okcs_base_exact, okcs_transition]) and
+            (not nc_long_ablated(la_tab_model_over_dictionary));
+        if (m_one_key_completion.text <> '') and (not lexical) and
+            (not (m_one_key_completion.source in [okcs_long_transition, okcs_exact_tail_fallback])) then
+            Exit;
+        // The last syllable may be the beginning of a longer one (ya of yang).
+        letters := normalize_pinyin_text(syllables[count - 1].text);
+        longer := False;
+        for unit_text in nc_canonical_pinyin_syllables_starting_with(letters) do
+            longer := longer or (Length(unit_text) > Length(letters));
+        if longer then
+        begin
+            // The keys type on along the hint of the key before, through
+            // letters that could end a syllable here: it stays, as inside a
+            // syllable.
+            // Only while the syllables before the last one read as the hint
+            // has them: a syllable more can change the page's reading of
+            // those before it. Without a whole reading on the page, the one
+            // remembered for them decides.
+            kept := (m_tab_carry.text <> '') and
+                m_tab_carry.full_pinyin.StartsWith(compact_query, True) and
+                (Length(m_tab_carry.full_pinyin) >= Length(compact_query) + c_min_saved_letters);
+            if kept and whole_read then
+                kept := (Length(m_tab_carry.text) >= count) and
+                    (Copy(m_tab_carry.text, 1, count - 1) = Copy(whole.text, 1, count - 1))
+            else if kept and (count > 1) then
+            begin
+                kept := False;
+                base_query := Copy(compact_query, 1, Length(compact_query) - Length(letters));
+                for idx := High(m_tab_bases) downto 0 do
+                    if m_tab_bases[idx].query = base_query then
+                    begin
+                        kept := m_tab_carry.text.StartsWith(m_tab_bases[idx].text);
+                        Break;
+                    end;
+            end;
+            // Over a completion of the dictionary's only as an answer would
+            // (carry_holds); else the worker is asked.
+            if kept and carry_holds(count - 1) then
+            begin
+                m_one_key_completion := m_tab_carry;
+                m_one_key_completion_query_prefix := compact_query;
+                m_one_key_completion_score := m_tab_carry.weight;
+                m_long_neural_completion_request := Default(TncLongNeuralCompletionRequest);
+                m_has_long_neural_completion_request := False;
+                m_long_neural_completion_prefix_locked := False;
+                m_exact_tail_completion_checked := True;
+                Exit;
+            end;
+            // The request also asks which syllable the model takes the
+            // letters for, after the reading of the syllables before them.
+            base_query := Copy(compact_query, 1, Length(compact_query) - Length(letters));
+            before := Default(TncTabBase);
+            asked := (base_query <> '') or (tab_left_text <> '');
+            if asked and (base_query <> '') then
+            begin
+                other := -1;
+                for idx := High(m_tab_bases) downto 0 do
+                    if m_tab_bases[idx].query = base_query then
+                    begin
+                        other := idx;
+                        Break;
+                    end;
+                asked := other >= 0;
+                if asked then
+                    before := m_tab_bases[other];
+            end;
+            if asked and m_dictionary.lookup_syllable_prefix_chars(letters,
+                c_char_lm_partial_max_chars, request.partial_chars, request.partial_syllables) then
+            begin
+                if not m_has_long_neural_completion_request then
+                begin
+                    m_long_neural_completion_request := Default(TncLongNeuralCompletionRequest);
+                    m_long_neural_completion_request.query_prefix := compact_query;
+                    m_long_neural_completion_request.query_syllables := base_syllables;
+                    m_long_neural_completion_request.context_text := tab_left_text;
+                    m_has_long_neural_completion_request := True;
+                end;
+                m_long_neural_completion_request.partial_letters := letters;
+                m_long_neural_completion_request.partial_is_syllable := True;
+                m_long_neural_completion_request.partial_base_text := before.text;
+                m_long_neural_completion_request.partial_base_path := before.path;
+                m_long_neural_completion_request.partial_base_anchor_path := before.anchor_path;
+                m_long_neural_completion_request.partial_chars := request.partial_chars;
+                m_long_neural_completion_request.partial_syllables := request.partial_syllables;
+            end;
+        end;
+        // A short input has no request of its own (the long continuation
+        // needs four syllables, and typed key by key the input begins again
+        // behind every commit): after its whole reading the model is asked
+        // for the next character, which is shown where it is sure.
+        if whole_read and (not nc_long_ablated(la_tab_short_next)) and
+            ((not m_has_long_neural_completion_request) or
+            (m_long_neural_completion_request.top1_text = '')) then
+        begin
+            if not m_has_long_neural_completion_request then
+            begin
+                m_long_neural_completion_request := Default(TncLongNeuralCompletionRequest);
+                m_long_neural_completion_request.query_prefix := compact_query;
+                m_long_neural_completion_request.query_syllables := base_syllables;
+                m_long_neural_completion_request.context_text := tab_left_text;
+                m_has_long_neural_completion_request := True;
+            end;
+            m_long_neural_completion_request.top1_text := whole.text;
+            m_long_neural_completion_request.top1_path := whole.path;
+            m_long_neural_completion_request.top1_anchor_path := whole.anchor_path;
+            m_long_neural_completion_request.sure_next_only := True;
+        end;
+        Exit;
+    end;
+
+    // More than the last syllable unfinished is an abbreviation, not full
+    // pinyin on its way.
+    if complete <> count - 1 then
+        Exit;
+    letters := normalize_pinyin_text(syllables[count - 1].text);
+    if (letters = '') or (not nc_canonical_pinyin_syllable_begins_with(letters)) then
+        Exit;
+    base := Default(TncTabBase);
+    other := -1;
+    if base_query <> '' then
+    begin
+        for idx := High(m_tab_bases) downto 0 do
+            if m_tab_bases[idx].query = base_query then
+            begin
+                other := idx;
+                Break;
+            end;
+        if other >= 0 then
+            base := m_tab_bases[other];
+    end;
+    // What the user typed before, where it reads the letters.
+    remembered := ((base_query = '') or (other >= 0)) and
+        try_typed_memory_completion(base, base_query, letters);
+    lexical := (not remembered) and (m_one_key_completion.text <> '') and
+        (m_one_key_completion.source in [okcs_base_exact, okcs_transition]) and
+        (not nc_long_ablated(la_tab_model_over_dictionary));
+    if (not remembered) and (not lexical) then
+    begin
+        // The user's own entries, custom phrases and the document's text are
+        // lanes of their own.
+        if (m_one_key_completion.text <> '') and
+            (not (m_one_key_completion.source in
+            [okcs_long_transition, okcs_long_neural, okcs_exact_tail_fallback])) then
+            Exit;
+        m_one_key_completion := Default(TncOneKeyCompletion);
+        m_one_key_completion_query_prefix := '';
+        m_one_key_completion_score := Low(Integer);
+    end;
+    m_long_neural_completion_request := Default(TncLongNeuralCompletionRequest);
+    m_has_long_neural_completion_request := False;
+    m_long_neural_completion_prefix_locked := False;
+    m_exact_tail_completion_checked := True;
+
+    // The keys type on along the hint of the key before: it stays.
+    // It begins with the reading these letters follow, and it takes a
+    // completion of the dictionary's place only as an answer would
+    // (carry_holds); else the worker is asked.
+    if (not remembered) and (m_tab_carry.text <> '') and
+        m_tab_carry.full_pinyin.StartsWith(compact_query, True) and
+        (Length(m_tab_carry.full_pinyin) >= Length(compact_query) + c_min_saved_letters) and
+        ((base_query = '') or ((other >= 0) and m_tab_carry.text.StartsWith(base.text))) and
+        carry_holds(Length(base.text)) then
+    begin
+        m_one_key_completion := m_tab_carry;
+        m_one_key_completion_query_prefix := compact_query;
+        m_one_key_completion_score := m_tab_carry.weight;
+        Exit;
+    end;
+
+    if base_query = '' then
+    begin
+        // The first syllable of the input: the text before it is all there is.
+        if tab_left_text = '' then
+            Exit;
+    end
+    else if other < 0 then
+        Exit;
+    request := Default(TncLongNeuralCompletionRequest);
+    request.query_prefix := compact_query;
+    request.query_syllables := base_syllables;
+    request.context_text := tab_left_text;
+    request.partial_base_text := base.text;
+    request.partial_base_path := base.path;
+    request.partial_base_anchor_path := base.anchor_path;
+    request.partial_letters := letters;
+    if not m_dictionary.lookup_syllable_prefix_chars(letters, c_char_lm_partial_max_chars,
+        request.partial_chars, request.partial_syllables) then
+        Exit;
+    m_long_neural_completion_request := request;
+    m_has_long_neural_completion_request := True;
+end;
+
+// What the user typed before (nc_typed_memory), after the reading of the
+// syllables typed: where the same characters went on the same way three
+// times, they are offered. With letters (a syllable still being typed) the
+// first character is one that reads them. The dictionary reads what is
+// offered; what it cannot read is left out. The worker's request stays: its
+// answer may take the hint further (replaces_memory_hint).
+function TncEngine.try_typed_memory_completion(const base: TncTabBase;
+    const base_query, letters: string): Boolean;
+const
+    c_max_segments = 3;
+    c_max_units = 8;
+    c_min_saved_letters = 2;
+var
+    suffix, continuation, allowed, item: string;
+    anchor_chars, support, total: Integer;
+    resolved: TncExactTextPath;
+    chars, syllables: TArray<string>;
+begin
+    Result := False;
+    // The user's own entries, custom phrases and the document's text keep
+    // their hints; the dictionary's completions and the model's give way to
+    // what this user typed twice.
+    if (not m_config.tab_memory) or nc_long_ablated(la_tab_memory) or (m_dictionary = nil) or
+        ((m_one_key_completion.text <> '') and (not (m_one_key_completion.source in
+        [okcs_base_exact, okcs_transition, okcs_long_transition, okcs_long_neural,
+        okcs_exact_tail_fallback]))) then
+        Exit;
+    allowed := '';
+    if letters <> '' then
+    begin
+        if not m_dictionary.lookup_syllable_prefix_chars(letters, c_char_lm_partial_max_chars,
+            chars, syllables) then
+            Exit;
+        for item in chars do
+            allowed := allowed + item;
+        if allowed = '' then
+            Exit;
+    end;
+    if (not m_dictionary.lookup_typed_continuation(tab_left_text + base.text, allowed, suffix,
+        anchor_chars, support, total)) or
+        (not m_dictionary.resolve_exact_text_prefix(suffix, c_max_segments, c_max_units,
+        resolved)) or (resolved.text = '') or (not suffix.StartsWith(resolved.text)) then
+        Exit;
+    continuation := normalize_pinyin_text(resolved.full_pinyin);
+    if ((letters <> '') and (not continuation.StartsWith(letters))) or
+        (Length(continuation) - Length(letters) < c_min_saved_letters) then
+        Exit;
+    m_one_key_completion := Default(TncOneKeyCompletion);
+    m_one_key_completion.anchor_text := base.text;
+    m_one_key_completion.suffix_text := resolved.text;
+    m_one_key_completion.anchor_path := base.anchor_path;
+    m_one_key_completion.text := base.text + resolved.text;
+    m_one_key_completion.full_pinyin := base_query + continuation;
+    m_one_key_completion.path_text := base.path;
+    if m_one_key_completion.path_text <> '' then
+        m_one_key_completion.path_text := m_one_key_completion.path_text + #3;
+    m_one_key_completion.path_text := m_one_key_completion.path_text + resolved.path_text;
+    m_one_key_completion.weight := support;
+    m_one_key_completion.source_count := support;
+    m_one_key_completion.prefix_anchored := True;
+    m_one_key_completion.source := okcs_typed_memory;
+    m_one_key_completion_query_prefix := base_query + letters;
+    m_one_key_completion_score := support;
+    m_one_key_rerank_request := Default(TncOneKeyRerankRequest);
+    m_has_one_key_rerank_request := False;
+    m_exact_tail_completion_checked := True;
+    Result := True;
+end;
+
+function TncEngine.apply_partial_syllable_completion(
+    const request: TncLongNeuralCompletionRequest;
+    const completion_result: TncLongNeuralCompletionResult): Boolean;
+const
+    c_min_saved_letters = 2;
+var
+    character, syllable, suffix_text, continuation, path, base_query: string;
+begin
+    Result := False;
+    if (m_dictionary = nil) or (not completion_result.partial) or
+        (not m_has_long_neural_completion_request) or
+        (m_long_neural_completion_request.partial_letters <> request.partial_letters) or
+        (m_long_neural_completion_request.query_prefix <> request.query_prefix) or
+        (m_long_neural_completion_request.partial_base_text <> request.partial_base_text) or
+        (m_long_neural_completion_request.context_text <> request.context_text) or
+        ((m_one_key_completion.text <> '') and
+        (not (m_one_key_completion.source in
+        [okcs_long_transition, okcs_exact_tail_fallback, okcs_typed_memory,
+        okcs_base_exact, okcs_transition]))) then
+        Exit;
+    character := completion_result.suffix_text;
+    syllable := normalize_pinyin_text(completion_result.suffix_pinyin_path);
+    if (Length(character) <> 1) or (not syllable.StartsWith(request.partial_letters)) or
+        (not request.query_prefix.EndsWith(request.partial_letters)) or
+        (not m_dictionary.single_char_matches_pinyin(syllable, character)) then
+        Exit;
+    // The character and what follows it are read together where the
+    // dictionary has them as words (shi and fou as shifou), so that the word
+    // key takes a word; else the character with its own syllable, and the rest.
+    suffix_text := '';
+    continuation := '';
+    path := '';
+    read_tab_extension(character + completion_result.extension,
+        c_char_lm_tab_extend_max_chars + 1, suffix_text, continuation, path);
+    if (not suffix_text.StartsWith(character)) or
+        (not continuation.StartsWith(syllable)) then
+    begin
+        suffix_text := character;
+        continuation := syllable;
+        path := #3 + character;
+        read_tab_extension(completion_result.extension, c_char_lm_tab_extend_max_chars,
+            suffix_text, continuation, path);
+    end;
+    // read_tab_extension begins each word with a separator.
+    if path.StartsWith(#3) then
+        Delete(path, 1, 1);
+    if Length(continuation) - Length(request.partial_letters) < c_min_saved_letters then
+        Exit;
+    base_query := Copy(request.query_prefix, 1,
+        Length(request.query_prefix) - Length(request.partial_letters));
+    if (not replaces_memory_hint(request.partial_base_text + suffix_text)) or
+        (not dictionary_hint_gives_way(request.partial_base_text + suffix_text,
+        Length(request.partial_base_text), completion_result.confidence,
+        request.context_text)) then
+        Exit;
+    m_one_key_completion := Default(TncOneKeyCompletion);
+    m_one_key_completion.anchor_text := request.partial_base_text;
+    m_one_key_completion.suffix_text := suffix_text;
+    m_one_key_completion.anchor_path := request.partial_base_anchor_path;
+    m_one_key_completion.text := request.partial_base_text + suffix_text;
+    m_one_key_completion.full_pinyin := base_query + continuation;
+    m_one_key_completion.path_text := request.partial_base_path;
+    if m_one_key_completion.path_text <> '' then
+        m_one_key_completion.path_text := m_one_key_completion.path_text + #3;
+    m_one_key_completion.path_text := m_one_key_completion.path_text + path;
+    m_one_key_completion.weight := Round(completion_result.confidence * 1000.0);
+    m_one_key_completion.prefix_anchored := True;
+    m_one_key_completion.source := okcs_syllable_completion;
     m_one_key_completion_query_prefix := request.query_prefix;
     m_one_key_completion_score := m_one_key_completion.weight;
     m_has_long_neural_completion_request := False;
@@ -189497,7 +191133,10 @@ begin
     begin
         Result := '';
         if Length(m_quick_input.generated) > 1 then Result := 'abcd';
-    end;
+    end
+    // Letters and digits go into an address: its candidates have no keys.
+    else if m_quick_input.kind = qik_address then
+        Result := '';
 end;
 
 function TncEngine.get_last_lookup_key: string;
@@ -189991,6 +191630,9 @@ begin
     if (m_quick_input.kind = qik_number) and
         nc_quick_number_key(key_code, key_state, key_char) then Exit(True);
 
+    if (m_quick_input.kind = qik_address) and
+        get_address_key_char(key_code, key_state, key_char) then Exit(True);
+
     if is_alpha_key(key_code, key_state, key_char, display_key_char) then
     begin
         Result := True;
@@ -190025,8 +191667,10 @@ begin
     end;
 
     if (m_one_key_completion.text <> '') and
-        nc_one_key_completion_matches(m_config.one_key_completion_key,
-        key_code, key_state) then
+        (nc_one_key_completion_matches(m_config.one_key_completion_key,
+        key_code, key_state) or
+        nc_one_key_completion_word_matches(m_config.one_key_completion_key,
+        key_code, key_state)) then
     begin
         Result := True;
         Exit;
@@ -190654,6 +192298,7 @@ begin
     begin
         prev_left_context := m_external_left_context;
     end;
+    learn_typed_text(out_text);
     update_left_context(out_text);
     if normalized_pinyin = '' then
     begin

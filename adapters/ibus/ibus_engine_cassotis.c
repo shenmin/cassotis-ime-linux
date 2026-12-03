@@ -152,6 +152,7 @@ static gboolean refresh_engine_state(CassotisIbusEngine *self)
               self->state.pinyin_scheme != observed_state.pinyin_scheme ||
               self->state.wubi_mixed != observed_state.wubi_mixed ||
               self->state.wubi_context_order != observed_state.wubi_context_order ||
+              self->state.tab_memory != observed_state.tab_memory ||
               self->state.fuzzy_pinyin_enabled !=
                   observed_state.fuzzy_pinyin_enabled ||
               self->state.fuzzy_pinyin_rules !=
@@ -724,7 +725,7 @@ static void cache_surrounding_text(CassotisIbusEngine *self,
     gchar *text;
     gint32 utf16_cursor;
 
-    if (source == NULL || !g_utf8_validate(source, -1, NULL))
+    if (is_sensitive_context(self) || source == NULL || !g_utf8_validate(source, -1, NULL))
         source = "";
     character_count = g_utf8_strlen(source, -1);
     if ((glong)cursor_pos > character_count)
@@ -771,7 +772,8 @@ static void cassotis_enable(IBusEngine *engine)
         IBUS_ENGINE_CLASS(cassotis_ibus_engine_parent_class)->enable(engine);
     self->enabled = TRUE;
     self->desired_active = self->focused && !is_sensitive_context(self);
-    ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
+    if (!is_sensitive_context(self))
+        ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
     synchronize_context(self);
     refresh_engine_state(self);
     register_properties(self);
@@ -844,8 +846,10 @@ static void cassotis_set_content_type(IBusEngine *engine,
     self->input_hints = hints;
     self->desired_active =
         self->enabled && self->focused && !is_sensitive_context(self);
-    if (!was_sensitive && is_sensitive_context(self))
+    if (!was_sensitive && is_sensitive_context(self)) {
+        cache_surrounding_text(self, "", 0);
         cassotis_reset(engine);
+    }
     synchronize_context(self);
     if (is_sensitive_context(self))
         clear_ui(engine);
@@ -904,8 +908,7 @@ static void cassotis_candidate_clicked(IBusEngine *engine,
     if (local_index >= self->rendered_page_candidate_count)
         return;
     if (self->selection_kind == CASSOTIS_SELECTION_UNLABELLED) {
-        if (local_index == 0)
-            send_key(self, CASSOTIS_KEY_SPACE, 0, 0, "");
+        send_key(self, CASSOTIS_KEY_SELECT_UNLABELLED_ROW, 0, local_index, "");
         return;
     }
     selection[0] = cassotis_candidate_selection_key(self->selection_kind, local_index);

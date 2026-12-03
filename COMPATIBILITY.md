@@ -16,6 +16,26 @@ preserved. This verifies the installer fix, not full Fedora input-framework or
 application compatibility. It does not repair directory attributes damaged by
 an older installer; see the [system-install warning](README.md#system-installation).
 
+## v2.11.0 Validation
+
+Both Ubuntu 26.04.1 architectures completed the five Pinyin suites, including
+the new 1,018-sentence incremental Tab replay. See the [measurements](BENCHMARK.md#v2110-native-measurements)
+or [中文实测](BENCHMARK.CN.md#v2110-原生实测).
+
+| Architecture | Core tests | Process-cold first / maximum key (ms) | Blocked-model first / maximum key (ms) | Stress RSS growth (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| x86_64 | 1,142 | 6.065 / 36.568 | 6.456 / 28.840 | 164 |
+| aarch64 | 1,142 | 5.572 / 69.198 | 6.214 / 27.571 | 9736 |
+
+Cold trials used 41 keys in a fresh process without flushing OS file caches.
+RSS growth compares the warm and final resident sizes in the 8,300-key IPC
+stress run, not the process's total memory. Isolated IBus and Fcitx 5
+sessions exercised address entry and candidate selection. Core tests also
+covered word-at-a-time Tab acceptance, paragraphs containing Chinese text,
+typed-memory settings and separation between input contexts.
+These checks do not verify pixel placement or every application's handling
+of surrounding text.
+
 ## v2.10.0 Validation
 
 Both Ubuntu 26.04.1 architectures passed the four full Pinyin suites. See the

@@ -257,6 +257,7 @@ begin
     config.pinyin_input_scheme := state.pinyin_scheme;
     config.wubi_mixed := state.wubi_mixed;
     config.wubi_context_order := state.wubi_context_order;
+    config.tab_memory := state.tab_memory;
     nc_normalize_wubi_mixed_config(config);
     config.fuzzy_pinyin_enabled := state.fuzzy_pinyin_enabled;
     config.fuzzy_pinyin_rules := state.fuzzy_pinyin_rules;
@@ -287,6 +288,7 @@ begin
         (old_state.pinyin_scheme <> new_state.pinyin_scheme) or
         (old_state.wubi_mixed <> new_state.wubi_mixed) or
         (old_state.wubi_context_order <> new_state.wubi_context_order) or
+        (old_state.tab_memory <> new_state.tab_memory) or
         (old_state.fuzzy_pinyin_enabled <>
         new_state.fuzzy_pinyin_enabled) or
         (old_state.fuzzy_pinyin_rules <> new_state.fuzzy_pinyin_rules) or
@@ -346,6 +348,7 @@ begin
     next_state.pinyin_scheme := engine_config.pinyin_input_scheme;
     next_state.wubi_mixed := engine_config.wubi_mixed;
     next_state.wubi_context_order := engine_config.wubi_context_order;
+    next_state.tab_memory := engine_config.tab_memory;
     next_state.fuzzy_pinyin_enabled := engine_config.fuzzy_pinyin_enabled;
     next_state.fuzzy_pinyin_rules := engine_config.fuzzy_pinyin_rules;
     next_state.full_width_mode := engine_config.full_width_mode;
@@ -392,7 +395,9 @@ procedure TncEngineService.SetEngineLeftContext(
 var
     left_context: string;
 begin
-    if (FEngine = nil) or (context = nil) then
+    // A reported empty document and a client that cannot report text differ:
+    // only the latter should fall back to what this session has committed.
+    if (FEngine = nil) or (context = nil) or not context.HasSurrounding then
         Exit;
     left_context := Copy(context.SurroundingText, 1,
         context.CursorOffset);
@@ -426,7 +431,7 @@ begin
         sk_delete: key_code := VK_DELETE;
         sk_enter: key_code := VK_RETURN;
         sk_escape: key_code := VK_ESCAPE;
-        sk_space, sk_select_raw_input: key_code := VK_SPACE;
+        sk_space, sk_select_raw_input, sk_select_unlabelled_row: key_code := VK_SPACE;
         sk_tab: key_code := VK_TAB;
         sk_left: key_code := VK_LEFT;
         sk_right: key_code := VK_RIGHT;
@@ -510,11 +515,18 @@ begin
         Exit(True);
 
     FEngine.Reset;
+    FEngine.end_document;
     SetEngineLeftContext(context);
     key_event := Default(TncKeyEvent);
     for index := 1 to Length(context.Composition) do
     begin
         key_event.text := context.Composition[index];
+        // Reconstruct the resolved character, not just its unshifted virtual key.
+        if ((context.Composition[index] >= 'A') and (context.Composition[index] <= 'Z')) or
+            (Pos(context.Composition[index], '~!@#$%^&*()_+{}|:"<>?') > 0) then
+            key_event.modifiers := [km_shift]
+        else
+            key_event.modifiers := [];
         if (not KeyEventToVirtualKey(key_event, key_code, key_state)) or
             (not FEngine.should_handle_key(key_code, key_state)) or
             (not FEngine.process_key(key_code, key_state)) then
@@ -810,6 +822,7 @@ begin
         (state.pinyin_scheme <> FState.pinyin_scheme) or
         (state.wubi_mixed <> FState.wubi_mixed) or
         (state.wubi_context_order <> FState.wubi_context_order) or
+        (state.tab_memory <> FState.tab_memory) or
         (state.fuzzy_pinyin_enabled <> FState.fuzzy_pinyin_enabled) or
         (state.fuzzy_pinyin_rules <> FState.fuzzy_pinyin_rules);
     previous_state := FState;
@@ -927,6 +940,10 @@ begin
     end;
     if Result.error_code <> 0 then
         Exit;
+    if (key_event.special_key = sk_select_unlabelled_row) and
+        (key_event.is_release or key_event.is_repeat or (key_event.modifiers <> []) or
+        (key_event.text <> '') or (FLoadedContextId <> context_id) or
+        (key_event.scan_code >= Cardinal(Length(context.Candidates)))) then Exit;
     preceding_digit := context.TypedDigit;
     if not key_event.is_release then
         context.TypedDigit := #0;
@@ -1030,6 +1047,13 @@ begin
 
     try
         raw_commit_text := '';
+        if (key_event.special_key = sk_select_unlabelled_row) and
+            ((FEngine.candidate_selection_keys <> '') or
+            not FEngine.activate_candidate_page(FEngine.get_page_index, Integer(key_event.scan_code))) then
+        begin
+            PopulateResult(context, Result);
+            Exit;
+        end;
         if key_event.special_key = sk_select_raw_input then
         begin
             if key_event.is_release or key_event.is_repeat or
@@ -1082,8 +1106,10 @@ begin
         end;
         SyncStateFromEngine;
         PopulateResult(context, Result);
-        context.LongCompletionPending := QueueLongNeuralCompletion(context);
+        context.LongCompletionPending := False;
         context.OneKeyRerankPending := QueueOneKeyRerank(context);
+        if not context.OneKeyRerankPending then
+            context.LongCompletionPending := QueueLongNeuralCompletion(context);
         Result.async_pending := context.LongCompletionPending or context.OneKeyRerankPending;
     except
         on exception_value: Exception do
@@ -1108,7 +1134,7 @@ begin
     if (context = nil) or (context.Generation <> generation_id) or
         not context.Active or (FLoadedContextId <> context_id) then
         Exit;
-    if (FLocalCompletionHost <> nil) and
+    if context.LongCompletionPending and (FLocalCompletionHost <> nil) and
         FLocalCompletionHost.TryPopFinishedFor(context_id, finished) and
         (finished.task.generation_id = generation_id) then
     begin
@@ -1118,13 +1144,14 @@ begin
                 finished.completion_result);
         Result.handled := True;
     end;
-    if (FOneKeyRerankHost <> nil) and
+    if context.OneKeyRerankPending and (FOneKeyRerankHost <> nil) and
         FOneKeyRerankHost.TryPopFinishedFor(context_id, reranked) and
         (reranked.task.generation_id = generation_id) then
     begin
         context.OneKeyRerankPending := False;
-        if reranked.chosen >= 0 then
+        if (reranked.chosen >= 0) and (reranked.chosen <> reranked.task.request.incumbent) then
             FEngine.apply_one_key_rerank(reranked.task.request, reranked.chosen);
+        context.LongCompletionPending := QueueLongNeuralCompletion(context);
         Result.handled := True;
     end;
     if Result.handled then PopulateResult(context, Result);

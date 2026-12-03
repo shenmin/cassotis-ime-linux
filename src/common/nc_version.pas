@@ -8,13 +8,13 @@ interface
 
 const
     c_product_name = 'Cassotis IME Linux';
-    c_engine_version = '2.10.0';
+    c_engine_version = '2.11.0';
     c_ipc_protocol_major = 1;
     c_ipc_protocol_minor = 0;
     c_windows_baseline_commit =
-        '3836e311bca7e1f05683935dfa49c3190af4cceb';
+        'cba553025755b2ec871f09ae259ab803c3864f31';
     c_lexicon_baseline_commit =
-        '5e7f691f177439bd56fc6076dedff39c5130a85e';
+        '494cf060141ae0bf69ea6175863a1519b77bf9a6';
 
 implementation
 

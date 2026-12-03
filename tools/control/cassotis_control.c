@@ -103,6 +103,7 @@ static void print_state(const CassotisEngineState *state)
     g_print("select_character_keys=%u\n", (guint)state->select_character_keys);
     g_print("wubi_mixed=%u\n", (guint)state->wubi_mixed);
     g_print("wubi_context_order=%u\n", (guint)state->wubi_context_order);
+    g_print("tab_memory=%u\n", (guint)state->tab_memory);
 }
 
 static void print_usage(const gchar *program_name)
@@ -189,7 +190,7 @@ int main(int argc, char **argv)
             print_state(&state);
     } else if ((g_strcmp0(argv[1], "set-state") == 0 || preferences) &&
                (argc == 9 || argc == 21 || argc == 23 || argc == 24 ||
-                argc == 25 || argc == 27 || argc == 28 || argc == 29 || argc == 30 || argc == 32)) {
+                argc == 25 || argc == 27 || argc == 28 || argc == 29 || argc == 30 || argc == 32 || argc == 33)) {
         cassotis_engine_state_init_defaults(&state);
         if (!cassotis_client_get_state(&client, &state, &error))
             goto done;
@@ -327,7 +328,7 @@ int main(int argc, char **argv)
             }
             state.select_character_keys = (CassotisSelectCharacterKeys)keys;
         }
-        if (argc == 32) {
+        if (argc >= 32) {
             guint32 mixed, ordered;
             if (!parse_uint(argv[30], 1, &mixed) || !parse_uint(argv[31], 1, &ordered)) {
                 g_set_error_literal(&error, cassotis_client_error_quark(), 1, "invalid Wubi settings");
@@ -335,6 +336,14 @@ int main(int argc, char **argv)
             }
             state.wubi_mixed = mixed;
             state.wubi_context_order = ordered;
+        }
+        if (argc == 33) {
+            guint32 enabled;
+            if (!parse_uint(argv[32], 1, &enabled)) {
+                g_set_error_literal(&error, cassotis_client_error_quark(), 1, "invalid Tab memory setting");
+                goto done;
+            }
+            state.tab_memory = enabled != 0;
         }
         if (state.wubi_mixed) {
             state.pinyin_scheme = CASSOTIS_PINYIN_FULL;

@@ -37,6 +37,7 @@ type
     public
         function StartsWith(const prefix: string;
             const ignore_case: Boolean = False): Boolean;
+        function EndsWith(const suffix: string): Boolean;
         function Split(const separators: array of Char): TArray<string>;
             overload;
         function Split(const separators: array of Char;
@@ -125,7 +126,7 @@ type
         input_mode: TncInputMode;
         dictionary_variant: TncDictionaryVariant;
         pinyin_scheme: TncPinyinInputScheme;
-        wubi_mixed, wubi_context_order: Boolean;
+        wubi_mixed, wubi_context_order, tab_memory: Boolean;
         fuzzy_pinyin_enabled: Boolean;
         fuzzy_pinyin_rules: TncFuzzyPinyinRules;
         full_width_mode: Boolean;
@@ -179,6 +180,11 @@ type
         // In that scheme, a code's entries are ordered by the text before the
         // input; off keeps the table's order.
         wubi_context_order: Boolean;
+        // The Tab area continues with what the user typed before: what was
+        // typed twice is kept and counted in the user dictionary, what went
+        // on the same way three times is offered (nc_typed_memory). Off,
+        // nothing is kept and nothing kept is used.
+        tab_memory: Boolean;
     end;
 
     TncCandidate = record
@@ -218,7 +224,16 @@ type
         okcs_custom_phrase,
         // A word of the Wubi table whose code goes on from the keys typed
         // (the Wubi/pinyin mixed scheme). Appended last.
-        okcs_wubi
+        okcs_wubi,
+        // An address being typed completed with a common mail domain or host
+        // suffix (nc_address_input). Appended last.
+        okcs_address,
+        // What the user typed before goes on from the text typed
+        // (nc_typed_memory). Appended last.
+        okcs_typed_memory,
+        // A syllable still being typed: the character the language model
+        // takes its letters for, and what follows it. Appended last.
+        okcs_syllable_completion
     );
 
     TncOneKeyCompletion = record
@@ -360,7 +375,8 @@ type
         sk_f22,
         sk_f23,
         sk_f24,
-        sk_select_raw_input
+        sk_select_raw_input,
+        sk_select_unlabelled_row
     );
 
     TncKeyEvent = record
@@ -422,6 +438,12 @@ begin
     begin
         Result := Copy(Self, 1, Length(prefix)) = prefix;
     end;
+end;
+
+function TncStringHelper.EndsWith(const suffix: string): Boolean;
+begin
+    Result := (Length(suffix) <= Length(Self)) and
+        (Copy(Self, Length(Self) - Length(suffix) + 1, Length(suffix)) = suffix);
 end;
 
 function TncStringHelper.Split(
@@ -506,6 +528,7 @@ begin
     value.dictionary_variant := dv_simplified;
     value.pinyin_scheme := pis_full_pinyin;
     value.wubi_context_order := True;
+    value.tab_memory := True;
     value.fuzzy_pinyin_enabled := False;
     value.fuzzy_pinyin_rules := [];
     value.full_width_mode := False;
@@ -612,6 +635,7 @@ begin
         (left_value.select_character_keys = right_value.select_character_keys) and
         (left_value.wubi_mixed = right_value.wubi_mixed) and
         (left_value.wubi_context_order = right_value.wubi_context_order) and
+        (left_value.tab_memory = right_value.tab_memory) and
         (left_value.debug_mode = right_value.debug_mode) and
         (left_value.shortcuts.signature = right_value.shortcuts.signature) and
         ShortcutEqual(left_value.shortcuts.input_mode_toggle,

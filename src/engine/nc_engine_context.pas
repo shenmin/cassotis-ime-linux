@@ -16,6 +16,7 @@ type
         FId: QWord;
         FGeneration: QWord;
         FActive: Boolean;
+        FHasSurrounding: Boolean;
         FSurroundingText: string;
         FCursorOffset: Integer;
         FComposition: string;
@@ -54,6 +55,7 @@ type
         property Id: QWord read FId;
         property Generation: QWord read FGeneration;
         property Active: Boolean read FActive write FActive;
+        property HasSurrounding: Boolean read FHasSurrounding;
         property SurroundingText: string read FSurroundingText;
         property CursorOffset: Integer read FCursorOffset;
         property Composition: string read FComposition;
@@ -110,6 +112,7 @@ end;
 procedure TncEngineContext.Reset;
 begin
     FActive := False;
+    FHasSurrounding := False;
     FSurroundingText := '';
     FCursorOffset := 0;
     ClearModifierShortcut;
@@ -226,6 +229,7 @@ procedure TncEngineContext.SetSurrounding(const text: string;
 begin
     if (text = FSurroundingText) and (cursor_offset <> FCursorOffset) then
         TypedDigit := #0;
+    FHasSurrounding := True;
     FSurroundingText := text;
     if cursor_offset < 0 then
         FCursorOffset := 0

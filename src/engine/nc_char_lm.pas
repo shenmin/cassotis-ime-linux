@@ -160,33 +160,47 @@ const
       those alone, the call with the context is left out. The frequency-aware
       tree needs a wider lead before skipping context than its predecessor. }
     c_char_lm_short_plain_lead = 6.0;
-    { Tab continuation: show the most probable candidate when P(correct) is at
-      least this. Chosen by real runs on the 7,996-sentence fiction Tab dev set
-      (after 5-fold CV over thresholds from 0.008 to 0.03 above the precision
-      floor) for saved keys and whole-sentence hits as well as local hits, and
-      among equal outcomes the fewest prompts. }
+    { Minimum ranker probability for a continuation. A higher floor also removes useful hints when typing syllables incrementally. }
     c_char_lm_tab_min_probability = 0.03;
-    { The shown continuation is followed by the LM's greedy continuation while
-      each character has at least this probability (after an LM next
-      character, after a dictionary word), up to this many characters, so that
-      a word is not cut after its first character. Chosen on the Tab dev set as
-      the most saved characters while the hits lost stay within half of what
-      the LM-only continuation gained there over v1.31.0. }
+    { Stop greedy extension at the source-specific probability floor. Dictionary continuations require more evidence than the model's own next character. }
     c_char_lm_tab_extend_lm_next_probability = 0.7;
     c_char_lm_tab_extend_word_probability = 0.85;
     c_char_lm_tab_extend_max_chars = 3;
+    { For an unfinished syllable, compare only characters that match the letters already typed. Extension uses a separate probability floor. }
+    c_char_lm_partial_min_probability = 0.05;
+    c_char_lm_partial_extend_probability = 0.4;
+    { If the letters already form a syllable, a character from a longer reading must clear this stricter floor before displacing the typed reading. }
+    c_char_lm_partial_syllable_min_probability = 0.35;
+    { The characters of text before the input from which the model's own
+      character is trusted sooner: a completion of the dictionary's gives
+      way to it at c_char_lm_dictionary_yield_probability instead of
+      c_char_lm_dictionary_plain_yield_probability, and inside a syllable it
+      takes c_char_lm_partial_min_probability instead of
+      c_char_lm_partial_plain_min_probability. }
+    c_char_lm_judging_context = 32;
+    { Threshold for a partial syllable or the character after a short input with little preceding text. }
+    c_char_lm_partial_plain_min_probability = 0.05;
+    { Keep a dictionary completion unless the model clears the yield threshold. Require more evidence when there is little preceding text. }
+    c_char_lm_dictionary_plain_yield_probability = 0.9;
+    c_char_lm_dictionary_yield_probability = 0.15;
+    { The characters asked about a call of the query interface, and in all. }
+    c_char_lm_partial_query_chars = 64;
+    c_char_lm_partial_max_chars = 128;
     { One-key completion rerank: the dictionary pool, then the rerank-only
       extras (lookup_one_key_completion_extras) up to this many, plus the
       incumbent choice. Twelve pool entries were the limit until the extras:
       in 7.5% of the opportunities of the fiction one-key dev set the target
       was a dictionary word outside the pool. }
     c_char_lm_completion_limit = 48;
-    { The rerank scores the first entries, as it did before the extras, and
-      the rest only when the ranker's best score leads the next by less than
-      this: one rerank in twelve on held-out fiction. A wider gap finds more
-      (2.5: one in five, 0.9 points more hits) for a second LM call each. }
-    c_char_lm_completion_first = 12;
-    c_char_lm_completion_wide_gap = 1.0;
+    { Score the leading dictionary entries, the incumbent and the strongest remaining entries by cheap lexical evidence. Expand the pool only if the first pass leaves a close decision. }
+    c_char_lm_completion_head = 8;
+    c_char_lm_completion_first = 18;
+    c_char_lm_completion_wide_gap = 0.90;
+    c_char_lm_completion_pick_popularity = 1.5;
+    c_char_lm_completion_pick_corpus = 0.5;
+    c_char_lm_completion_pick_anchored = 120.0;
+    c_char_lm_completion_pick_rank = 12.0;
+    c_char_lm_completion_no_extension_logp = -10.0;
 
 { Chooses the long-sentence top1 from the final complete pool and the visible
   top1. pool holds the final ranking's candidates in their original order with
@@ -236,13 +250,13 @@ function nc_char_lm_choose_short(const model: IncCharLm; const context: string;
   always scored; candidates only while the scored texts fit
   c_tab_tail_node_budget, best ranks first, and the rest are ignored. When the
   model implements IncCharLmNext, the LM's next characters after the decoded
-  texts (not for phonetic-only requests) and after the best re-read typed
-  tails join the pool, so it works without any candidate. Returns False when
+  texts and after the best re-read typed tails join the pool, so it works
+  without any candidate. Returns False when
   nothing was scored; otherwise chosen is the most probable continuation (ties
   keep the earlier one), best_index its index in candidates (-1 for an LM next
   character) and probability its estimate. }
 function nc_char_lm_choose_continuation(const model: IncCharLm; const context: string;
-    const candidates: TArray<TncCharLmContinuation>; const phonetic_only: Boolean;
+    const candidates: TArray<TncCharLmContinuation>;
     const decoded_texts: TArray<string>; out chosen: TncCharLmContinuation;
     out best_index: Integer; out probability: Double): Boolean;
 
@@ -252,6 +266,48 @@ function nc_char_lm_choose_continuation(const model: IncCharLm; const context: s
   continue). }
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
     text: string; const min_probability: Double): string;
+
+{ A syllable still being typed after base (the reading of the syllables
+  before it; '' at the start of the input, which then needs a context): among
+  chars, the characters whose reading begins with the typed letters, the one
+  the model rates highest as the next character, and its share of what the
+  model gives them all (how sure the choice is, the letters given). Returns
+  False when the model cannot be asked. }
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars: TArray<string>; out best: Integer; out probability: Double): Boolean; overload;
+{ The same, and typed_share: the share of the characters whose syllable (one
+  entry of syllables a character) is the typed letters themselves, for the
+  trace. }
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars, syllables: TArray<string>; const letters: string; out best: Integer;
+    out probability, typed_share: Double): Boolean; overload;
+
+{ The model's most probable next character after text and its probability.
+  The row of a text the handle has scored costs no run. False when the model
+  cannot be asked. }
+function nc_char_lm_next_char(const model: IncCharLm; const context, text: string;
+    out next_char: string; out probability: Double): Boolean;
+
+{ Development only: the thresholds of the Tab area's hints, read once from
+  CASSOTIS_TAB_PARTIAL (minimum share, extension probability, minimum share
+  where the letters are a syllable, the minimum share without text before
+  the input, the Tab tree's least confidence, a value no longer read (the
+  least product of the typed syllable's share and a short input's next
+  character until 2026-12-01), the least confidence of the model's own
+  character for a completion of the dictionary's to give way to it with
+  text before the input, the probabilities that extend a long input's
+  continuation after an LM next character and after a dictionary word, the
+  least confidence for a completion of the dictionary's to give way without
+  text before the input; without the tenth value the seventh sets both). }
+function nc_char_lm_partial_min_probability: Double;
+function nc_char_lm_partial_extend_probability: Double;
+function nc_char_lm_partial_syllable_min_probability: Double;
+function nc_char_lm_partial_plain_min_probability: Double;
+function nc_char_lm_tab_min_probability: Double;
+function nc_char_lm_dictionary_yield_probability: Double;
+function nc_char_lm_dictionary_plain_yield_probability: Double;
+function nc_char_lm_tab_extend_lm_next_probability: Double;
+function nc_char_lm_tab_extend_word_probability: Double;
 
 { Chooses the one-key completion with a gradient-boosted ranker over
   log P(text | context), dictionary evidence, length and each candidate's
@@ -395,7 +451,7 @@ begin
 end;
 
 function nc_char_lm_choose_continuation(const model: IncCharLm; const context: string;
-    const candidates: TArray<TncCharLmContinuation>; const phonetic_only: Boolean;
+    const candidates: TArray<TncCharLmContinuation>;
     const decoded_texts: TArray<string>; out chosen: TncCharLmContinuation;
     out best_index: Integer; out probability: Double): Boolean;
 type
@@ -567,7 +623,7 @@ begin
     // Texts to expand: the decoded top1 and top2, then the re-read tails with
     // the best log-probability.
     SetLength(prefixes, 0);
-    if (Length(next_texts) > 0) and (not phonetic_only) then
+    if Length(next_texts) > 0 then
         for rank := 1 to 2 do
             if (top_idx[rank - 1] >= 0) and (top_idx[rank - 1] < scored) and
                 (nc_char_lm_code_point_count(decoded_texts[rank - 1]) = typed) then
@@ -748,17 +804,276 @@ begin
     Result := True;
 end;
 
+var
+    g_partial_thresholds_read: Boolean;
+    g_partial_min_probability: Double = c_char_lm_partial_min_probability;
+    g_partial_extend_probability: Double = c_char_lm_partial_extend_probability;
+    g_partial_syllable_min_probability: Double = c_char_lm_partial_syllable_min_probability;
+    g_partial_plain_min_probability: Double = c_char_lm_partial_plain_min_probability;
+    g_tab_min_probability: Double = c_char_lm_tab_min_probability;
+    g_dictionary_yield_probability: Double = c_char_lm_dictionary_yield_probability;
+    g_dictionary_plain_yield_probability: Double = c_char_lm_dictionary_plain_yield_probability;
+    g_tab_extend_lm_next_probability: Double = c_char_lm_tab_extend_lm_next_probability;
+    g_tab_extend_word_probability: Double = c_char_lm_tab_extend_word_probability;
+
+procedure read_partial_thresholds;
+var
+    parts: TArray<string>;
+begin
+    if g_partial_thresholds_read then
+        Exit;
+    g_partial_thresholds_read := True;
+    parts := GetEnvironmentVariable('CASSOTIS_TAB_PARTIAL').Split([',']);
+    if Length(parts) > 0 then
+        g_partial_min_probability := StrToFloatDef(Trim(parts[0]),
+            c_char_lm_partial_min_probability, DefaultFormatSettings);
+    if Length(parts) > 1 then
+        g_partial_extend_probability := StrToFloatDef(Trim(parts[1]),
+            c_char_lm_partial_extend_probability, DefaultFormatSettings);
+    if Length(parts) > 2 then
+        g_partial_syllable_min_probability := StrToFloatDef(Trim(parts[2]),
+            c_char_lm_partial_syllable_min_probability, DefaultFormatSettings);
+    if Length(parts) > 3 then
+        g_partial_plain_min_probability := StrToFloatDef(Trim(parts[3]),
+            c_char_lm_partial_plain_min_probability, DefaultFormatSettings);
+    if Length(parts) > 4 then
+        g_tab_min_probability := StrToFloatDef(Trim(parts[4]),
+            c_char_lm_tab_min_probability, DefaultFormatSettings);
+    // The sixth value is no longer read.
+    if Length(parts) > 6 then
+    begin
+        g_dictionary_yield_probability := StrToFloatDef(Trim(parts[6]),
+            c_char_lm_dictionary_yield_probability, DefaultFormatSettings);
+        // Without a tenth value the seventh sets both yields.
+        g_dictionary_plain_yield_probability := g_dictionary_yield_probability;
+    end;
+    if Length(parts) > 7 then
+        g_tab_extend_lm_next_probability := StrToFloatDef(Trim(parts[7]),
+            c_char_lm_tab_extend_lm_next_probability, DefaultFormatSettings);
+    if Length(parts) > 8 then
+        g_tab_extend_word_probability := StrToFloatDef(Trim(parts[8]),
+            c_char_lm_tab_extend_word_probability, DefaultFormatSettings);
+    if Length(parts) > 9 then
+        g_dictionary_plain_yield_probability := StrToFloatDef(Trim(parts[9]),
+            c_char_lm_dictionary_plain_yield_probability, DefaultFormatSettings);
+end;
+
+function nc_char_lm_tab_extend_lm_next_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_tab_extend_lm_next_probability;
+end;
+
+function nc_char_lm_tab_extend_word_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_tab_extend_word_probability;
+end;
+
+function nc_char_lm_dictionary_yield_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_dictionary_yield_probability;
+end;
+
+function nc_char_lm_dictionary_plain_yield_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_dictionary_plain_yield_probability;
+end;
+
+function nc_char_lm_partial_plain_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_plain_min_probability;
+end;
+
+function nc_char_lm_tab_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_tab_min_probability;
+end;
+
+function nc_char_lm_partial_syllable_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_syllable_min_probability;
+end;
+
+function nc_char_lm_partial_min_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_min_probability;
+end;
+
+function nc_char_lm_partial_extend_probability: Double;
+begin
+    read_partial_thresholds;
+    Result := g_partial_extend_probability;
+end;
+
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars: TArray<string>; out best: Integer; out probability: Double): Boolean;
+var
+    typed_share: Double;
+begin
+    Result := nc_char_lm_choose_partial(model, context, base, chars, nil, '', best,
+        probability, typed_share);
+end;
+
+function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: string;
+    const chars, syllables: TArray<string>; const letters: string; out best: Integer;
+    out probability, typed_share: Double): Boolean;
+var
+    query_model: IncCharLmQuery;
+    head, tail: string;
+    asked: TArray<string>;
+    next_texts: TArray<Integer>;
+    logp, query_logp: TArray<Single>;
+    total, typed, best_lp, value: Double;
+    count, first, size, idx, tail_length: Integer;
+begin
+    Result := False;
+    best := -1;
+    probability := 0.0;
+    typed_share := 0.0;
+    typed := 0.0;
+    if (model = nil) or (not model.char_lm_ready) or (Length(chars) = 0) or
+        (not Supports(model, IncCharLmQuery, query_model)) then
+        Exit;
+    // The characters follow the base; without one, the context's last
+    // character stands for the text they follow.
+    head := context;
+    tail := base;
+    if tail = '' then
+    begin
+        if head = '' then
+            Exit;
+        tail_length := 1;
+        if (Length(head) >= 2) and (Ord(head[Length(head)]) >= $DC00) and
+            (Ord(head[Length(head)]) <= $DFFF) then
+            tail_length := 2;
+        tail := Copy(head, Length(head) - tail_length + 1, tail_length);
+        head := Copy(head, 1, Length(head) - tail_length);
+    end;
+    count := Min(Length(chars), c_char_lm_partial_max_chars);
+    SetLength(next_texts, 1);
+    next_texts[0] := 0;
+    total := 0.0;
+    best_lp := -MaxDouble;
+    first := 0;
+    while first < count do
+    begin
+        size := Min(c_char_lm_partial_query_chars, count - first);
+        asked := Copy(chars, first, size);
+        // The second call finds the text's row kept by the first.
+        if (query_model.score_texts_query(head, [tail], 1,
+            2 + nc_char_lm_code_point_count(head) + nc_char_lm_code_point_count(tail),
+            next_texts, asked, size, logp, query_logp) < 1) or (Length(query_logp) <> size) then
+            Exit;
+        for idx := 0 to size - 1 do
+        begin
+            value := query_logp[idx];
+            if value <= c_char_lm_no_logp / 2 then
+                Continue;
+            total := total + Exp(value);
+            if (first + idx < Length(syllables)) and (syllables[first + idx] = letters) then
+                typed := typed + Exp(value);
+            if value > best_lp then
+            begin
+                best_lp := value;
+                best := first + idx;
+            end;
+        end;
+        Inc(first, size);
+    end;
+    if (best < 0) or (total <= 0.0) then
+        Exit;
+    probability := Exp(best_lp) / total;
+    typed_share := typed / total;
+    if Assigned(nc_char_lm_tab_trace) then
+    begin
+        // partial, base, character, its syllable, the letters, log probability,
+        // share, share of the typed syllable's characters.
+        head := '';
+        if best < Length(syllables) then
+            head := syllables[best];
+        nc_char_lm_tab_trace('partial' + #9 + base + #9 + chars[best] + #9 + head + #9 +
+            letters + #9 + FloatToStr(best_lp, DefaultFormatSettings) + #9 +
+            FloatToStr(probability, DefaultFormatSettings) + #9 +
+            FloatToStr(typed_share, DefaultFormatSettings));
+    end;
+    Result := True;
+end;
+
+function nc_char_lm_next_char(const model: IncCharLm; const context, text: string;
+    out next_char: string; out probability: Double): Boolean;
+var
+    next_model: IncCharLmNext;
+    next_texts: TArray<Integer>;
+    logp, next_logp: TArray<Single>;
+    next_chars: TArray<string>;
+begin
+    Result := False;
+    next_char := '';
+    probability := 0.0;
+    if (model = nil) or (text = '') or (not model.char_lm_ready) or
+        (not Supports(model, IncCharLmNext, next_model)) then
+        Exit;
+    SetLength(next_texts, 1);
+    next_texts[0] := 0;
+    if (next_model.score_texts_next(context, [text], 1,
+        2 + nc_char_lm_code_point_count(context) + nc_char_lm_code_point_count(text),
+        next_texts, 1, logp, next_chars, next_logp) < 1) or (Length(next_chars) < 1) or
+        (Length(next_logp) < 1) or (next_chars[0] = '') then
+        Exit;
+    next_char := next_chars[0];
+    probability := Exp(next_logp[0]);
+    if Assigned(nc_char_lm_tab_trace) then
+        nc_char_lm_tab_trace('next' + #9 + text + #9 + next_char + #9 +
+            FloatToStr(probability, DefaultFormatSettings));
+    Result := True;
+end;
+
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
     text: string; const min_probability: Double): string;
 var
     continuer: IncCharLmContinue;
-    chars: TArray<string>;
-    logp: TArray<Single>;
+    next_model: IncCharLmNext;
+    chars, next_chars: TArray<string>;
+    logp, next_logp: TArray<Single>;
+    next_texts: TArray<Integer>;
+    current: string;
     produced, idx: Integer;
 begin
     Result := '';
-    if (model = nil) or (text = '') or (not model.char_lm_ready) or
-        (not Supports(model, IncCharLmContinue, continuer)) then
+    if (model = nil) or (text = '') or (not model.char_lm_ready) then
+        Exit;
+    // The most probable next character of a text the handle has scored needs
+    // no run of its own (the memo keeps the row), and each character more runs
+    // one token. The greedy continuation of the native interface runs the
+    // context and the text again from the start: 38 ms after 128 characters
+    // of context, on every hint. Both read the same row, so the characters
+    // are the same.
+    if Supports(model, IncCharLmNext, next_model) then
+    begin
+        SetLength(next_texts, 1);
+        next_texts[0] := 0;
+        current := text;
+        for idx := 1 to c_char_lm_tab_extend_max_chars do
+        begin
+            if (next_model.score_texts_next(context, [current], 1,
+                2 + nc_char_lm_code_point_count(context) + nc_char_lm_code_point_count(current),
+                next_texts, 1, logp, next_chars, next_logp) < 1) or (Length(next_chars) < 1) or
+                (Length(next_logp) < 1) or (next_chars[0] = '') or
+                (Exp(next_logp[0]) < min_probability) then
+                Break;
+            Result := Result + next_chars[0];
+            current := current + next_chars[0];
+        end;
+        Exit;
+    end;
+    if not Supports(model, IncCharLmContinue, continuer) then
         Exit;
     produced := continuer.continue_text(context, text, c_char_lm_tab_extend_max_chars,
         chars, logp);
@@ -776,8 +1091,9 @@ function nc_char_lm_choose_completion(const model: IncCharLm; const context: str
 var
     order: TArray<Integer>;
     scored: TArray<Double>;
-    has_context, gap: Double;
-    idx: Integer;
+    has_context, gap, pre_score, best_pre_score: Double;
+    idx, pool_cap, first_cap, head_cap, taken, best_cand: Integer;
+    selected: TArray<Boolean>;
     more: TArray<Integer>;
 
     // One LM call for the listed candidates, appended to those scored so far.
@@ -811,17 +1127,20 @@ var
     var
         features: array[0..c_one_key_gbdt_feature_count - 1] of Double;
         per_char: TArray<Double>;
+        units_of: TArray<Integer>;
         at, other, units, candidate, lm_rank: Integer;
         is_incumbent, lm_max, per_char_max, score, best_score, top, next: Double;
-        found: Boolean;
+        shorter_max, longer_max, tail_cond_lp, best_ext_lp: Double;
+        found, has_shorter, has_longer: Boolean;
     begin
         SetLength(per_char, Length(order));
+        SetLength(units_of, Length(order));
         lm_max := -MaxDouble;
         per_char_max := -MaxDouble;
         for at := 0 to High(order) do
         begin
-            per_char[at] := scored[at] /
-                Max(1, nc_char_lm_code_point_count(candidates[order[at]].text));
+            units_of[at] := Max(1, nc_char_lm_code_point_count(candidates[order[at]].text));
+            per_char[at] := scored[at] / units_of[at];
             lm_max := Max(lm_max, scored[at]);
             per_char_max := Max(per_char_max, per_char[at]);
         end;
@@ -833,13 +1152,41 @@ var
         for at := 0 to High(order) do
         begin
             candidate := order[at];
-            units := Max(1, nc_char_lm_code_point_count(candidates[candidate].text));
+            units := units_of[at];
             is_incumbent := Ord(candidate = incumbent_index);
-            // Rank by LM within the group, earlier entries first on ties.
+            // Rank by LM within the group, earlier entries first on ties, and
+            // conditional log-probabilities along any shorter prefix or longer
+            // extension present in the scored group.
             lm_rank := 0;
+            has_shorter := False;
+            shorter_max := -MaxDouble;
+            has_longer := False;
+            longer_max := -MaxDouble;
             for other := 0 to High(order) do
+            begin
                 if (scored[other] > scored[at]) or ((scored[other] = scored[at]) and (other < at)) then
                     Inc(lm_rank);
+                if (units_of[other] < units) and
+                    candidates[candidate].text.StartsWith(candidates[order[other]].text, False) then
+                begin
+                    if (not has_shorter) or (scored[other] > shorter_max) then
+                        shorter_max := scored[other];
+                    has_shorter := True;
+                end
+                else if (units_of[other] > units) and
+                    candidates[order[other]].text.StartsWith(candidates[candidate].text, False) then
+                begin
+                    if (not has_longer) or (scored[other] - scored[at] > longer_max) then
+                        longer_max := scored[other] - scored[at];
+                    has_longer := True;
+                end;
+            end;
+            tail_cond_lp := 0.0;
+            if has_shorter then
+                tail_cond_lp := scored[at] - shorter_max;
+            best_ext_lp := c_char_lm_completion_no_extension_logp;
+            if has_longer then
+                best_ext_lp := longer_max;
             features[0] := scored[at];
             features[1] := per_char[at];
             features[2] := Ln(candidates[candidate].pool_rank);
@@ -860,6 +1207,8 @@ var
             features[17] := has_context;
             features[18] := Length(order);
             features[19] := typed_units;
+            features[20] := tail_cond_lp;
+            features[21] := best_ext_lp;
             score := nc_one_key_gbdt_score(features);
             if score > top then
             begin
@@ -891,13 +1240,50 @@ begin
     if (model = nil) or (Length(candidates) < 2) or (not model.char_lm_ready) then
         Exit;
     has_context := Ord(Trim(context) <> '');
-    // First the leading pool entries, and the incumbent when it lies beyond.
+    // First the leading pool entries, the incumbent, and the entries of the
+    // rest that the look without the LM rates best, the earlier one on a tie.
+    pool_cap := Min(c_char_lm_completion_limit, Length(candidates));
+    first_cap := Min(c_char_lm_completion_first, pool_cap);
+    head_cap := Min(c_char_lm_completion_head, first_cap);
+    SetLength(selected, Length(candidates));
+    for idx := 0 to head_cap - 1 do
+        selected[idx] := True;
+    taken := head_cap;
+    if (incumbent_index >= head_cap) and (incumbent_index < Length(candidates)) then
+    begin
+        selected[incumbent_index] := True;
+        if incumbent_index < pool_cap then
+            Inc(taken);
+    end;
+    while taken < first_cap do
+    begin
+        best_cand := -1;
+        best_pre_score := -MaxDouble;
+        for idx := head_cap to pool_cap - 1 do
+        begin
+            if selected[idx] then
+                Continue;
+            pre_score := (candidates[idx].engine_lm_score /
+                Max(1, nc_char_lm_code_point_count(candidates[idx].text))) +
+                c_char_lm_completion_pick_popularity * Max(0, candidates[idx].popularity_prior) +
+                c_char_lm_completion_pick_corpus * Max(0, candidates[idx].corpus_score) +
+                c_char_lm_completion_pick_anchored * Ord(candidates[idx].prefix_anchored) -
+                c_char_lm_completion_pick_rank * Ln(Max(1, candidates[idx].pool_rank));
+            if (best_cand < 0) or (pre_score > best_pre_score) then
+            begin
+                best_cand := idx;
+                best_pre_score := pre_score;
+            end;
+        end;
+        if best_cand < 0 then
+            Break;
+        selected[best_cand] := True;
+        Inc(taken);
+    end;
     SetLength(more, 0);
-    for idx := 0 to Min(c_char_lm_completion_first, Length(candidates)) - 1 do
-        more := more + [idx];
-    if (incumbent_index >= c_char_lm_completion_first) and
-        (incumbent_index < Length(candidates)) then
-        more := more + [incumbent_index];
+    for idx := 0 to High(candidates) do
+        if selected[idx] then
+            more := more + [idx];
     if not score_more(more) then
         Exit;
     choose(gap);
@@ -907,9 +1293,8 @@ begin
     if gap >= c_char_lm_completion_wide_gap then
         Exit;
     SetLength(more, 0);
-    for idx := c_char_lm_completion_first to
-        Min(c_char_lm_completion_limit, Length(candidates)) - 1 do
-        if idx <> incumbent_index then
+    for idx := 0 to pool_cap - 1 do
+        if not selected[idx] then
             more := more + [idx];
     if (Length(more) = 0) or not score_more(more) then
         Exit;

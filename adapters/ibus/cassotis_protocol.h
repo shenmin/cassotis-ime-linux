@@ -87,7 +87,8 @@ typedef enum {
     CASSOTIS_KEY_F22 = 45,
     CASSOTIS_KEY_F23 = 46,
     CASSOTIS_KEY_F24 = 47,
-    CASSOTIS_KEY_SELECT_RAW_INPUT = 48
+    CASSOTIS_KEY_SELECT_RAW_INPUT = 48,
+    CASSOTIS_KEY_SELECT_UNLABELLED_ROW = 49
 } CassotisSpecialKey;
 
 typedef enum {
@@ -202,7 +203,7 @@ typedef struct {
     CassotisInputMode input_mode;
     CassotisDictionaryVariant dictionary_variant;
     CassotisPinyinScheme pinyin_scheme;
-    gboolean wubi_mixed, wubi_context_order;
+    gboolean wubi_mixed, wubi_context_order, tab_memory;
     gboolean fuzzy_pinyin_enabled;
     guint32 fuzzy_pinyin_rules;
     gboolean full_width_mode;

@@ -10,8 +10,9 @@ uses
     SysUtils, nc_types;
 
 type
+    // qik_address: an e-mail address or a URL kept as typed (nc_address_input).
     TncQuickInputKind = (qik_none, qik_symbols, qik_number, qik_date_alias,
-        qik_symbol_prefix, qik_literal);
+        qik_symbol_prefix, qik_literal, qik_address);
     TncQuickInputState = record
         // Retain the Shift entry while editing an invalid command back to valid.
         explicit_entry: Boolean;
@@ -19,6 +20,15 @@ type
         kind: TncQuickInputKind;
         generated: TncCandidateList;
         pending_commit: Boolean;
+        // An address of the document before the input, which the input goes
+        // on with (123456@ before gmail): it is not committed again.
+        address_before: string;
+        // The address began at a dot after letters that read as no pinyin,
+        // right after an @ of the document (@ gmail .).
+        address_after_at: Boolean;
+        // English letters and the period kept after them (dot. before
+        // tang@gmail.com): typed on as an address until committed.
+        address_after_word: Boolean;
         procedure clear;
         function exclusive: Boolean;
     end;
@@ -30,6 +40,9 @@ function nc_quick_input_kind(const text: string; const scheme: TncPinyinInputSch
     const explicit_mode: Boolean = False): TncQuickInputKind;
 function nc_quick_input_candidates(const text: string; const traditional: Boolean;
     const timestamp: TDateTime): TncCandidateList;
+// The address as typed, then its completions.
+function nc_quick_address_candidates(const text: string;
+    const completions: TArray<string>): TncCandidateList;
 function nc_quick_number_key(const key_code: Word; const state: TncKeyState;
     out ch: Char): Boolean;
 function nc_quick_input_command(const text: string): string;
@@ -42,7 +55,7 @@ procedure nc_insert_quick_candidates(var candidates: TncCandidateList;
 implementation
 
 uses
-    Math, nc_platform_compat;
+    Math, nc_platform_compat, nc_address_input;
 
 procedure TncQuickInputState.clear;
 begin
@@ -51,7 +64,7 @@ end;
 
 function TncQuickInputState.exclusive: Boolean;
 begin
-    Result := kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_literal];
+    Result := kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_literal, qik_address];
 end;
 
 function nc_quick_input_command(const text: string): string;
@@ -66,6 +79,8 @@ function nc_quick_input_kind(const text: string; const scheme: TncPinyinInputSch
 var key: string; idx: Integer;
 begin
     Result := qik_none;
+    // In every scheme: the keys that begin an address read as no syllable.
+    if nc_is_address_input(text) then Exit(qik_address);
     if (text = '') or ((scheme <> pis_full_pinyin) and not explicit_mode) then Exit;
     case text[1] of
         'u', 'U':
@@ -203,6 +218,8 @@ var
 
 begin
     Result := nil;
+    if nc_is_address_input(text) then
+        Exit(nc_quick_address_candidates(text, nc_address_input_completions(text)));
     if (text = '') or (Length(text) > c_quick_input_max_length) then Exit;
     key := nc_quick_input_command(text);
     if key = '' then
@@ -344,6 +361,30 @@ begin
                 digit_text := digit_text + lower_digits[Ord(integer_part[idx]) - Ord('0') + 1];
             add(digit_text);
         end;
+    end;
+end;
+
+function nc_quick_address_candidates(const text: string;
+    const completions: TArray<string>): TncCandidateList;
+var
+    values: TArray<string>;
+    value: string;
+    existing, item: TncCandidate;
+    seen: Boolean;
+begin
+    Result := nil;
+    values := [text] + completions;
+    for value in values do
+    begin
+        if value = '' then Continue;
+        seen := False;
+        for existing in Result do
+            if existing.text = value then seen := True;
+        if seen then Continue;
+        item := Default(TncCandidate);
+        item.text := value;
+        item.source := cs_quick_input;
+        Result := Result + [item];
     end;
 end;
 

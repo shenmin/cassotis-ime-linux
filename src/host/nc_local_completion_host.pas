@@ -161,6 +161,9 @@ end;
 
 function TncLocalCompletionHost.RunTask(const task: TncLocalCompletionTask;
     out completion_result: TncLongNeuralCompletionResult): Boolean;
+const
+    // As the engine asks of a hint (apply_partial_syllable_completion).
+    c_min_saved_letters = 2;
 var
     started_at: UInt64;
     char_lm: IncCharLm;
@@ -169,10 +172,12 @@ var
     item, chosen: TncCharLmContinuation;
     base, next_char: string;
     idx, best: Integer;
-    probability: Double;
+    probability, typed_share, least: Double;
+    rich: Boolean;
 begin
     Result := False;
     completion_result := Default(TncLongNeuralCompletionResult);
+    typed_share := -1.0;
     FLock.Acquire;
     try
         char_lm := FCharLm;
@@ -182,9 +187,103 @@ begin
     if char_lm = nil then
         Exit;
     started_at := GetTickCount64;
+    // Text enough before the input (c_char_lm_judging_context): the model's
+    // own characters inside a syllable take the share for it.
+    rich := Length(task.request.context_text) >= c_char_lm_judging_context;
+    if task.request.partial_letters <> '' then
+    begin
+        // A syllable still being typed: the character its letters begin, and
+        // what follows it. Where the letters are a syllable themselves (the
+        // request then has the decoded texts as well), the answer stands only
+        // when the character reads a longer one; else the decoded texts are
+        // continued as at any syllable end.
+        if not nc_char_lm_choose_partial(char_lm, task.request.context_text,
+            task.request.partial_base_text, task.request.partial_chars,
+            task.request.partial_syllables, task.request.partial_letters, best, probability,
+            typed_share) then
+        begin
+            best := -1;
+            typed_share := -1.0;
+        end;
+        if (best >= 0) and (best <= High(task.request.partial_syllables)) and
+            (task.request.partial_syllables[best] <> task.request.partial_letters) then
+        begin
+            completion_result.confidence := probability;
+            // Letters that may be a syllable of their own ask for more than
+            // letters inside one, with text before the input as well; inside
+            // a syllable a character without that text has its own share.
+            if task.request.partial_is_syllable then
+                least := nc_char_lm_partial_syllable_min_probability
+            else if rich then
+                least := nc_char_lm_partial_min_probability
+            else
+                least := nc_char_lm_partial_plain_min_probability;
+            if probability >= least then
+            begin
+                completion_result.partial := True;
+                completion_result.suffix_text := task.request.partial_chars[best];
+                completion_result.suffix_pinyin_path := task.request.partial_syllables[best];
+                completion_result.base_rank := 1;
+                completion_result.extension := nc_char_lm_extend_continuation(char_lm,
+                    task.request.context_text,
+                    task.request.partial_base_text + completion_result.suffix_text,
+                    nc_char_lm_partial_extend_probability);
+                // The engine shows a hint that saves two letters or more: the
+                // character of a syllable one letter longer than the typed one,
+                // with nothing the model is sure of behind it, is not shown.
+                // Where the letters are a syllable of their own, the typed
+                // reading's continuation takes its place, not an empty Tab area.
+                if (completion_result.extension <> '') or (task.request.top1_text = '') or
+                    (Length(completion_result.suffix_pinyin_path) -
+                    Length(task.request.partial_letters) >= c_min_saved_letters) then
+                    Exit((FResultTimeoutMs = 0) or
+                        (GetTickCount64 - started_at <= FResultTimeoutMs));
+            end;
+        end;
+        // No character is sure, or the one that is would not be shown: the
+        // decoded texts are continued, where the request has them.
+        if task.request.top1_text = '' then
+            Exit;
+        completion_result := Default(TncLongNeuralCompletionResult);
+    end;
+    if task.request.sure_next_only then
+    begin
+        // A short input: the next character after its reading, at the share
+        // a syllable being typed needs, and what follows that.
+        if not nc_char_lm_next_char(char_lm, task.request.context_text,
+            task.request.top1_text, next_char, probability) then
+            Exit;
+        completion_result.confidence := probability;
+        completion_result.typed_share := typed_share;
+        // Where the last syllable begins longer ones the hint is right only
+        // if the syllable ended. It is shown whatever share the model gives
+        // the typed syllable: a longer syllable's character sure enough took
+        // its place above, and a hint the typist does not take costs nothing.
+        if rich then
+            least := nc_char_lm_partial_min_probability
+        else
+            least := nc_char_lm_partial_plain_min_probability;
+        if probability >= least then
+        begin
+            completion_result.suffix_text := next_char;
+            completion_result.suffix_path := next_char;
+            completion_result.base_rank := 1;
+            completion_result.replace_units := 0;
+            completion_result.lm_next := True;
+            completion_result.extension := nc_char_lm_extend_continuation(char_lm,
+                task.request.context_text, task.request.top1_text + next_char,
+                nc_char_lm_partial_extend_probability);
+            Exit((FResultTimeoutMs = 0) or
+                (GetTickCount64 - started_at <= FResultTimeoutMs));
+        end;
+        // Sure of no character: no answer, and a completion of the
+        // dictionary's beside it stays.
+        Exit;
+    end;
     // The engine's tail and next words stay on the result, so reports see
     // them and the chosen one can be returned with its reading.
     completion_result.candidates := Copy(task.request.tail_candidates);
+    completion_result.typed_share := typed_share;
     for idx := 0 to High(completion_result.candidates) do
     begin
         case completion_result.candidates[idx].base_rank of
@@ -213,11 +312,11 @@ begin
     end;
     if ((Length(candidates) = 0) and (task.request.top1_text = '')) or
         not nc_char_lm_choose_continuation(char_lm, task.request.context_text,
-        candidates, task.request.phonetic_only,
-        [task.request.top1_text, task.request.top2_text], chosen, best, probability) then
+        candidates, [task.request.top1_text, task.request.top2_text], chosen, best,
+        probability) then
         Exit;
     completion_result.confidence := probability;
-    if probability < c_char_lm_tab_min_probability then
+    if probability < nc_char_lm_tab_min_probability then
         Exit;
     if best < 0 then
     begin
@@ -247,11 +346,11 @@ begin
     if chosen.lm_next then
         completion_result.extension := nc_char_lm_extend_continuation(char_lm,
             task.request.context_text, chosen.base_text + chosen.suffix_text,
-            c_char_lm_tab_extend_lm_next_probability)
+            nc_char_lm_tab_extend_lm_next_probability)
     else
         completion_result.extension := nc_char_lm_extend_continuation(char_lm,
             task.request.context_text, chosen.base_text + chosen.suffix_text,
-            c_char_lm_tab_extend_word_probability);
+            nc_char_lm_tab_extend_word_probability);
     Result := (FResultTimeoutMs = 0) or
         (GetTickCount64 - started_at <= FResultTimeoutMs);
 end;
@@ -301,7 +400,7 @@ function TncLocalCompletionHost.Enqueue(
 begin
     Result := False;
     if (task.context_id = 0) or (task.request.query_prefix = '') or
-        (task.request.top1_anchor_path = '') then
+        ((task.request.top1_anchor_path = '') and (task.request.partial_letters = '')) then
         Exit;
     FLock.Acquire;
     try

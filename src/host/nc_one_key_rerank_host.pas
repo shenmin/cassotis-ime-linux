@@ -29,6 +29,7 @@ type
         constructor Create(const owner: TncOneKeyRerankHost);
     end;
 
+
     TncOneKeyRerankHost = class
     private
         FLock: TCriticalSection;
@@ -155,15 +156,15 @@ begin
         FWakeup.WaitFor(INFINITE);
         while Pop(task, model) do
         begin
-            chosen := -1;
+            chosen := task.request.incumbent;
             try
                 if (model = nil) or not nc_char_lm_choose_completion(model,
                     task.request.context, task.request.candidates,
                     task.request.incumbent, task.request.typed_units, chosen) then
-                    chosen := -1;
+                    chosen := task.request.incumbent;
             except
                 // A failed optional rerank must not terminate the service.
-                chosen := -1;
+                chosen := task.request.incumbent;
             end;
             FLock.Acquire;
             try
