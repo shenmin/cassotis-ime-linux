@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.11.0
+## 2.11.0 - 2026-12-04
 
 - Complete unfinished syllables using preceding text and optionally remember repeated continuations on this device. Shift with the completion key accepts only the next word. Hints that duplicate Space are hidden without changing what Tab commits.
 - Type email addresses and URLs in Chinese mode, preserving case, digits and punctuation; Tab can complete a domain or suffix.
