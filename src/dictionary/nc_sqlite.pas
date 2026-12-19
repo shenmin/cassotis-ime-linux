@@ -8,6 +8,7 @@ interface
 
 uses
     SysUtils,
+    Generics.Collections,
     Dynlibs;
 
 type
@@ -101,6 +102,9 @@ type
         FDbPath: string;
         FLibraryOverride: string;
         FOpened: Boolean;
+        FStatementCache: Boolean;
+        FIdleStatements: TDictionary<string, Psqlite3_stmt>;
+        FStatementTexts: TDictionary<Psqlite3_stmt, string>;
         FLastError: string;
         function EnsureOpened: Boolean;
         function GetLoadedLibraryPath: string;
@@ -135,6 +139,14 @@ type
         property DbPath: string read FDbPath;
         property Opened: Boolean read FOpened;
         property LoadedLibraryPath: string read GetLoadedLibraryPath;
+        { Preparing a statement parses and plans its text, tens of
+          microseconds each time, more than most of the dictionary's lookups
+          take to run. With the cache a statement its caller finalizes is
+          reset, unbound and kept, and the next prepare of the same text gets
+          it back: the callers stay as they are. A reset statement holds no
+          lock and no transaction; one prepared again while its twin is in
+          use is a statement of its own. close ends them all. }
+        property statement_cache: Boolean read FStatementCache write FStatementCache;
     end;
 
 const
@@ -439,11 +451,15 @@ begin
     FOpened := False;
     FLastError := '';
     FLib := TncSqliteLib.Create;
+    FIdleStatements := TDictionary<string, Psqlite3_stmt>.Create;
+    FStatementTexts := TDictionary<Psqlite3_stmt, string>.Create;
 end;
 
 destructor TncSqliteConnection.Destroy;
 begin
     Close;
+    FIdleStatements.Free;
+    FStatementTexts.Free;
     FLib.Free;
     inherited Destroy;
 end;
@@ -520,7 +536,16 @@ begin
 end;
 
 procedure TncSqliteConnection.Close;
+var
+    stmt: Psqlite3_stmt;
 begin
+    if FIdleStatements <> nil then
+    begin
+        for stmt in FIdleStatements.Values do
+            FLib.Finalize(stmt);
+        FIdleStatements.Clear;
+    end;
+    if FStatementTexts <> nil then FStatementTexts.Clear;
     if FOpened and (FDb <> nil) then
         FLib.Close(FDb);
     FDb := nil;
@@ -535,9 +560,18 @@ begin
     stmt := nil;
     if not EnsureOpened then
         Exit(False);
+    if FStatementCache and FIdleStatements.TryGetValue(sql, stmt) then
+    begin
+        FIdleStatements.Remove(sql);
+        FStatementTexts.Add(stmt, sql);
+        SetResultError(SQLITE_OK);
+        Exit(True);
+    end;
     result_code := FLib.Prepare(FDb, sql, stmt);
     SetResultError(result_code);
     Result := result_code = SQLITE_OK;
+    if Result and FStatementCache and (stmt <> nil) then
+        FStatementTexts.Add(stmt, sql);
 end;
 
 function TncSqliteConnection.Step(const stmt: Psqlite3_stmt): Integer;
@@ -550,11 +584,31 @@ begin
 end;
 
 function TncSqliteConnection.Finalize(const stmt: Psqlite3_stmt): Boolean;
+const
+    idle_limit = 256;
 var
     result_code: Integer;
+    sql, victim: string;
 begin
     if not FOpened then
         Exit(False);
+    if (stmt <> nil) and FStatementTexts.TryGetValue(stmt, sql) then
+    begin
+        FStatementTexts.Remove(stmt);
+        if FStatementCache and not FIdleStatements.ContainsKey(sql) and
+            (FLib.Reset(stmt) = SQLITE_OK) and (FLib.ClearBindings(stmt) = SQLITE_OK) then
+        begin
+            if FIdleStatements.Count >= idle_limit then
+            begin
+                for victim in FIdleStatements.Keys do Break;
+                FLib.Finalize(FIdleStatements[victim]);
+                FIdleStatements.Remove(victim);
+            end;
+            FIdleStatements.Add(sql, stmt);
+            SetResultError(SQLITE_OK);
+            Exit(True);
+        end;
+    end;
     result_code := FLib.Finalize(stmt);
     SetResultError(result_code);
     Result := result_code = SQLITE_OK;

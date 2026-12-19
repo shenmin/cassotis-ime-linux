@@ -204,6 +204,7 @@ typedef struct {
     CassotisDictionaryVariant dictionary_variant;
     CassotisPinyinScheme pinyin_scheme;
     gboolean wubi_mixed, wubi_context_order, tab_memory;
+    gboolean emoji_candidates, shuangpin_full_pinyin;
     gboolean fuzzy_pinyin_enabled;
     guint32 fuzzy_pinyin_rules;
     gboolean full_width_mode;
@@ -228,6 +229,7 @@ typedef struct {
     gint32 dictionary_weight;
     gboolean has_dictionary_weight;
     gboolean has_wubi_hint;
+    gboolean has_quick_hint;
     gboolean deletable;
 } CassotisCandidate;
 
@@ -240,6 +242,7 @@ typedef struct {
     gboolean raw_input_selected;
     gchar *commit_text;
     gchar *preedit_text;
+    gint32 preedit_caret;
     gchar *query_text;
     gchar *completion_text;
     gchar *error_text;

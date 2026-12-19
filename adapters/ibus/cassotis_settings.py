@@ -58,6 +58,7 @@ STATE_KEYS = BASE_STATE_KEYS + SHORTCUT_STATE_KEYS + (
     "second_third_candidate_keys",
     "select_character_keys",
     "wubi_mixed", "wubi_context_order", "tab_memory",
+    "emoji_candidates", "shuangpin_full_pinyin",
 )
 
 SCHEME_NAMES = (
@@ -134,6 +135,7 @@ KEY_CHOICES = (
     (0x09, "Tab"),
     (0x0D, "Enter"),
     (0x10, "Shift"),
+    (0x11, "Ctrl"),
     (0x1B, "Esc"),
     (0x20, "Space"),
     (0x21, "Page Up"),
@@ -187,6 +189,8 @@ DEFAULT_STATE = {
     "wubi_mixed": 0,
     "wubi_context_order": 1,
     "tab_memory": 1,
+    "emoji_candidates": 1,
+    "shuangpin_full_pinyin": 0,
     "fuzzy_pinyin_enabled": 0,
     "fuzzy_pinyin_rules": 0,
     "full_width_mode": 0,
@@ -221,6 +225,7 @@ PAGE_DEFAULT_KEYS = {
         "dictionary_variant",
         "pinyin_scheme",
         "wubi_mixed", "wubi_context_order",
+        "emoji_candidates", "shuangpin_full_pinyin",
         "full_width_mode",
         "punctuation_full_width",
         "decimal_period_after_digit",
@@ -249,15 +254,21 @@ class ControlError(RuntimeError):
 CUSTOM_PHRASES_MAX_JSON = 16 * 1024 * 1024 - 1024
 
 
+def phrase_candidate_allowed(text):
+    return 1 <= len(text) <= 4 and bool(text.strip()) and all(
+        ord(c) >= 32 and c not in "\x85\u2028\u2029" for c in text)
+
+
 def validate_custom_phrases(rows):
     if not isinstance(rows, list) or len(rows) > 1024:
         raise ControlError("自定义短语必须为列表，最多 1024 条")
     result = []
     for index, row in enumerate(rows, 1):
-        if not isinstance(row, (list, tuple)) or len(row) != 2 or \
-                not all(isinstance(value, str) for value in row):
-            raise ControlError(f"第 {index} 条必须包含缩写和内容两个文本字段")
-        key, text = row
+        if (not isinstance(row, (list, tuple)) or len(row) not in (2, 3) or
+                not all(isinstance(value, str) for value in row[:2]) or
+                (len(row) == 3 and not isinstance(row[2], bool))):
+            raise ControlError(f"第 {index} 条必须包含缩写、内容和可选的首选开关")
+        key, text = row[:2]
         key = key.strip().lower()
         if not re.fullmatch(r"[a-z]{1,32}", key):
             raise ControlError(f"第 {index} 条缩写只能包含 1–32 个英文字母")
@@ -268,7 +279,8 @@ def validate_custom_phrases(rows):
         if not text.strip() or units > 4096 or \
                 any(ord(char) < 32 and char not in "\t\r\n" for char in text):
             raise ControlError(f"第 {index} 条内容不能为空或超过 4096 字符；支持换行和 Tab")
-        result.append([key, text])
+        pinned = len(row) == 3 and row[2] and phrase_candidate_allowed(text)
+        result.append([key, text, True] if pinned else [key, text])
     return result
 
 
@@ -347,10 +359,10 @@ def run_control(control_path, arguments, input_text=None, timeout=CONTROL_TIMEOU
     return result.stdout
 
 
-def shortcut_is_valid(key_code, modifiers):
+def shortcut_is_valid(key_code, modifiers, input_mode=False):
     if not 0 < key_code <= 0xFFFF or modifiers & ~7:
         return False
-    if key_code == 0x10:
+    if key_code == 0x10 or (input_mode and key_code == 0x11):
         return modifiers == 0
     if key_code in (0x11, 0x12):
         return False
@@ -369,6 +381,8 @@ def validate_state(state):
         raise ControlError("拼音方案超出范围")
     if state["wubi_mixed"] not in (0, 1) or state["wubi_context_order"] not in (0, 1):
         raise ControlError("五笔设置值无效")
+    if state["emoji_candidates"] not in (0, 1) or state["shuangpin_full_pinyin"] not in (0, 1):
+        raise ControlError("候选显示选项超出范围")
     if state["tab_memory"] not in (0, 1):
         raise ControlError("补全记忆设置值无效")
     if state["wubi_mixed"] and (state["pinyin_scheme"] or state["dictionary_variant"]):
@@ -415,7 +429,7 @@ def validate_state(state):
     for index, (prefix, _caption) in enumerate(SHORTCUTS):
         key_code = state[f"shortcut_{prefix}_key"]
         modifiers = state[f"shortcut_{prefix}_modifiers"]
-        if not shortcut_is_valid(key_code, modifiers):
+        if not shortcut_is_valid(key_code, modifiers, prefix == "input_mode"):
             raise ControlError(f"“{_caption}”快捷键无效")
         if not state["shortcut_disabled_mask"] & (1 << index):
             shortcuts.append((key_code, modifiers, _caption))
@@ -694,7 +708,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.pinyin_scheme = self._combo((*SCHEME_NAMES, "五笔混输（86）"))
         self._add_row(general, 1, "输入方案", self.pinyin_scheme)
         self.wubi_order = Gtk.CheckButton(label="结合前文调整五笔重码的首选")
-        self._add_row(general, 4, "五笔排序", self.wubi_order)
+        self.shuangpin_full_pinyin = Gtk.CheckButton(label="双拼显示全拼音节")
+        self.scheme_options = Gtk.Stack()
+        self.scheme_options.add_named(self.shuangpin_full_pinyin, "pinyin")
+        self.scheme_options.add_named(self.wubi_order, "wubi")
+        self.scheme_options.show_all()
+        self._add_row(general, 4, "方案选项", self.scheme_options)
+        self.emoji_candidates = Gtk.CheckButton(label="在匹配的词后显示 Emoji 表情")
+        self._add_row(general, 5, "表情", self.emoji_candidates)
         self.pinyin_scheme.connect("changed", self._scheme_changed)
         self.input_mode.connect("changed", self._input_mode_changed)
         self.auto_english = Gtk.CheckButton(label="识别英文单词，空格上屏")
@@ -731,7 +752,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
     def _scheme_changed(self, *_args):
         mixed = self._combo_value(self.pinyin_scheme) == WUBI_SCHEME
+        self.scheme_options.set_visible_child_name("wubi" if mixed else "pinyin")
         self.wubi_order.set_sensitive(mixed)
+        self.shuangpin_full_pinyin.set_sensitive(
+            not mixed and self._combo_value(self.pinyin_scheme) != 0)
         if mixed and self._combo_value(self.input_mode) == 1:
             self._set_combo_value(self.input_mode, 0)
 
@@ -840,7 +864,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
         for row, (prefix, caption) in enumerate(SHORTCUTS, start=1):
             editor = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             modifier = self._choice_combo(MODIFIER_CHOICES)
-            key = self._choice_combo(KEY_CHOICES)
+            key = self._choice_combo(tuple(choice for choice in KEY_CHOICES
+                                           if prefix == "input_mode" or choice[0] != 0x11))
             enabled = Gtk.CheckButton()
             enabled.connect("toggled", self._shortcut_enabled_changed, modifier, key)
             editor.pack_start(enabled, False, False, 0)
@@ -849,7 +874,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self.shortcut_widgets[prefix] = (modifier, key, enabled)
             self._add_row(shortcuts, row, caption, editor)
         shortcut_hint = Gtk.Label(
-            label="启用的快捷键不可重复。取消启用会保留原按键配置。无修饰键时仅支持 Shift 或 F1-F24，以免占用正常输入。"
+            label="启用的快捷键不可重复。取消启用会保留原按键配置。无修饰键时可选 Shift 或 F1-F24；中英文切换还可单独使用 Ctrl，松开时生效。"
         )
         shortcut_hint.set_xalign(0)
         shortcut_hint.set_line_wrap(True)
@@ -866,10 +891,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
         content.set_border_width(24)
         description = Gtk.Label(
             label="完整输入缩写后，在一键补全行显示内容，按 Tab（或已设置的 `）上屏。\n"
-                  "不区分大小写；同一缩写有多条时只使用第一条，不改变编号候选。",
+                  "同一缩写只使用第一条，不区分大小写。单行四字以内的短语还可设为首选，按空格上屏。",
             xalign=0, wrap=True)
         content.pack_start(description, False, False, 0)
-        self.phrase_store = Gtk.ListStore(str, str, str)
+        self.phrase_store = Gtk.ListStore(str, str, str, bool, bool)
         self.phrase_tree = Gtk.TreeView(model=self.phrase_store)
         self.phrase_tree.set_search_column(0)
         renderer = Gtk.CellRendererText()
@@ -879,6 +904,9 @@ class SettingsWindow(Gtk.ApplicationWindow):
         column.set_expand(True)
         column.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
         self.phrase_tree.append_column(column)
+        toggle = Gtk.CellRendererToggle()
+        toggle.connect("toggled", self._toggle_phrase_candidate)
+        self.phrase_tree.append_column(Gtk.TreeViewColumn("首选", toggle, active=3, activatable=4, sensitive=4))
         self.phrase_tree.connect("row-activated", lambda *_: self._edit_phrase(False))
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -902,14 +930,22 @@ class SettingsWindow(Gtk.ApplicationWindow):
         content.pack_start(self.phrase_warning, False, False, 0)
         return content
 
+    def _toggle_phrase_candidate(self, _renderer, path):
+        row = self.phrase_store[path]
+        if row[4]:
+            row[3] = not row[3]
+
     def _phrase_rows(self):
-        return [[row[0], row[1]] for row in self.phrase_store]
+        return [[row[0], row[1], True] if row[3] else [row[0], row[1]]
+                for row in self.phrase_store]
 
     def _set_phrase_rows(self, rows):
         rows = validate_custom_phrases(rows)
         self.phrase_store.clear()
-        for key, text in rows:
-            self.phrase_store.append([key, text, phrase_preview(text)])
+        for row in rows:
+            key, text = row[:2]
+            self.phrase_store.append([key, text, phrase_preview(text), len(row) == 3,
+                                      phrase_candidate_allowed(text)])
         self._update_phrase_warning()
 
     def _update_phrase_warning(self):
@@ -944,11 +980,23 @@ class SettingsWindow(Gtk.ApplicationWindow):
         scroller = Gtk.ScrolledWindow()
         scroller.add(editor)
         box.pack_start(scroller, True, True, 0)
+        candidate = Gtk.CheckButton(label="作为首选（单行，最多四个字）")
+        box.pack_start(candidate, False, False, 0)
+
+        def update_candidate(buffer):
+            allowed = phrase_candidate_allowed(buffer.get_text(*buffer.get_bounds(), True))
+            candidate.set_sensitive(allowed)
+            if not allowed:
+                candidate.set_active(False)
+
+        editor.get_buffer().connect("changed", update_candidate)
+        update_candidate(editor.get_buffer())
         error_label = Gtk.Label(xalign=0, wrap=True)
         box.pack_start(error_label, False, False, 0)
         if not create:
             key_entry.set_text(model[selected][0])
             editor.get_buffer().set_text(model[selected][1])
+            candidate.set_active(model[selected][3])
         dialog.show_all()
         while dialog.run() == Gtk.ResponseType.ACCEPT:
             buffer = editor.get_buffer()
@@ -958,7 +1006,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
             except ControlError as error:
                 error_label.set_text(str(error))
                 continue
-            row = [key, text, phrase_preview(text)]
+            row = [key, text, phrase_preview(text), candidate.get_active(),
+                   phrase_candidate_allowed(text)]
             if create:
                 selected = model.append(row)
             else:
@@ -1130,6 +1179,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._set_combo_value(self.pinyin_scheme, WUBI_SCHEME if state["wubi_mixed"] else state["pinyin_scheme"])
         self.wubi_order.set_active(bool(state["wubi_context_order"]))
         self.tab_memory.set_active(bool(state["tab_memory"]))
+        self.emoji_candidates.set_active(bool(state["emoji_candidates"]))
+        self.shuangpin_full_pinyin.set_active(bool(state["shuangpin_full_pinyin"]))
         self._scheme_changed()
         self.fuzzy_enabled.set_active(bool(state["fuzzy_pinyin_enabled"]))
         for index, check in enumerate(self.fuzzy_checks):
@@ -1190,6 +1241,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
             "wubi_mixed": int(scheme == WUBI_SCHEME),
             "wubi_context_order": int(self.wubi_order.get_active()),
             "tab_memory": int(self.tab_memory.get_active()),
+            "emoji_candidates": int(self.emoji_candidates.get_active()),
+            "shuangpin_full_pinyin": int(self.shuangpin_full_pinyin.get_active()),
             "fuzzy_pinyin_enabled": int(self.fuzzy_enabled.get_active()),
             "fuzzy_pinyin_rules": mask,
             "full_width_mode": int(self.full_width.get_active()),

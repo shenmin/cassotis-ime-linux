@@ -15,6 +15,8 @@ property menu.
 | Pinyin scheme | Full Pinyin; Microsoft, Xiaohe, Ziranma, Sogou, Ziguang, Pinyin Jiajia, or Zhineng ABC shuangpin | Full Pinyin | Changes only keyboard decoding; all schemes share recall, ranking, learning, and completion. |
 | Wubi 86 mixed input | Optional scheme; simplified Chinese | Off | Type a Wubi code or full Pinyin in the same composition. |
 | Wubi context ordering | On, off | On | Use preceding text to order ambiguous Wubi candidates; turn off to keep table order. |
+| Emoji | On, off | On | Show at most two emoji per page after matching words. They are committed without learning. |
+| Expand Double Pinyin | On, off | Off | Display decoded syllables (e.g. Xiaohe `svji` as `sui ji`). Enter still submits the original keys. |
 | Punctuation | Chinese, English | Chinese | Chooses full-width Chinese punctuation mapping or literal English punctuation. |
 | Character width | Half width, full width | Half width | Converts printable ASCII characters when full-width mode is enabled. |
 | Decimal period after digits | On, off | On | In Chinese punctuation mode, a period immediately after directly typed digits produces `.` instead of `。`. |
@@ -49,6 +51,12 @@ original spelling unchanged.
 
 ## Quick Input
 
+Before committing Pinyin, use Left/Right to move by syllable (by code for
+Double Pinyin), Ctrl+Left/Right by letter, and Home/End to jump to either end.
+Insert at the cursor or remove keys with Backspace and Delete. Use Shift+Left
+or Shift+Right, Up or Down to change the selection. Cursor rendering depends
+on the application's preedit support.
+
 In full Pinyin, type a command directly. In double Pinyin or Wubi mixed input,
 start with `Shift+U`, `Shift+I` or `Shift+V` to leave lowercase letters
 available for ordinary input codes.
@@ -61,7 +69,9 @@ available for ordinary input codes.
 | `ujt` | Arrows |
 | `udw` | Units |
 | `ubd` | Chinese punctuation |
-| `urq` / `usj` / `uxq` | Current date, time and weekday |
+| `urq` | Current date, time and weekday |
+| `ubh` | Stroke input: horizontal h, vertical s, left-falling p, dot n, turn z. Type `uhs` directly for 十. |
+| `ucz` | Component readings, allowing a partial last component. Type `uniuniuniu` for 犇. |
 | `i123.45` / `v123.45` | Chinese numbers and uppercase currency amounts |
 
 In numeric conversion mode, digit keys continue entering the number. Select
@@ -169,7 +179,9 @@ In Chinese mode, an exact shortcut takes priority in the completion row;
 press the configured `Tab` or backtick key to commit it. Full pinyin and all
 seven shuangpin schemes match the keys actually typed, not decoded pinyin.
 
-Numbered candidates and Space selection are unchanged. Whitespace, newlines
+By default, numbered candidates and Space selection are unchanged. Mark a
+single-line phrase of up to four characters without tabs as the first choice
+to commit it with Space, shifting regular candidates down. Whitespace, newlines
 and tabs are preserved; phrases are not converted between scripts or widths
 and are not learned as ordinary user words. The panel shows only a bounded
 single-line preview. Expansion is disabled in English mode and after choosing
@@ -179,7 +191,7 @@ Edit, delete or reorder entries; the first entry wins for duplicate shortcuts.
 Import/export uses the same UTF-8 JSON format as the Windows version:
 
 ```json
-[["addr", "My usual address"], ["sig", "First line\nSecond line"]]
+[["ee", "嗯嗯", true], ["addr", "My usual address"], ["sig", "First line\nSecond line"]]
 ```
 
 Import validates the entire file before asking to replace the editor list;
@@ -201,8 +213,10 @@ preserved across restarts.
 Each function shortcut can be enabled or disabled independently. Disabling
 one preserves its configured key combination without consuming those keys;
 the setting is shared by both frameworks and survives restart. Only enabled
-shortcuts must be unique. An unmodified key is limited to Shift or F1-F24 so
-ordinary text input cannot be captured accidentally.
+shortcuts must be unique. A standalone key can be Shift or F1-F24. Ctrl alone
+is also available for Chinese/English switching. A single modifier toggles on
+release unless another key was pressed, so `Ctrl+C` still copies. IBus and
+Fcitx 5 report the mode label and icon to the panel; desktop support varies.
 
 ## User Data And Diagnostics
 

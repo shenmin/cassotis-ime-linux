@@ -14,6 +14,8 @@ function get_default_dictionary_path_traditional: string;
 // The Wubi 86 code table of the Wubi/pinyin mixed scheme, beside the base
 // dictionaries (the lexicon's data/generated/wubi86_table.txt).
 function get_default_wubi_table_path: string;
+function get_default_shape_table_path(traditional: Boolean): string;
+function get_default_emoji_table_path(traditional: Boolean): string;
 // The mixed scheme types full pinyin and only simplified Chinese: a
 // configuration that has it on together with another pinyin scheme or the
 // traditional variant gets full pinyin and the simplified variant.
@@ -145,6 +147,22 @@ begin
     Result := get_base_dictionary_path('CASSOTIS_WUBI_TABLE', 'wubi86_table.txt');
 end;
 
+function get_default_shape_table_path(traditional: Boolean): string;
+begin
+    if traditional then
+        Result := get_base_dictionary_path('CASSOTIS_SHAPE_TABLE_TC', 'shape_input_tc.txt')
+    else
+        Result := get_base_dictionary_path('CASSOTIS_SHAPE_TABLE', 'shape_input_sc.txt');
+end;
+
+function get_default_emoji_table_path(traditional: Boolean): string;
+begin
+    if traditional then
+        Result := get_base_dictionary_path('CASSOTIS_EMOJI_TABLE_TC', 'emoji_tc.txt')
+    else
+        Result := get_base_dictionary_path('CASSOTIS_EMOJI_TABLE', 'emoji_sc.txt');
+end;
+
 procedure nc_normalize_wubi_mixed_config(var config: TncEngineConfig);
 begin
     if not config.wubi_mixed then Exit;
@@ -188,6 +206,8 @@ begin
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
     Result.tab_memory := True;
+    Result.emoji_candidates := True;
+    Result.shuangpin_full_pinyin := False;
 end;
 
 end.

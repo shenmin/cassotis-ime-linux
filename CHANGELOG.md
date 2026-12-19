@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.12.0 - Unreleased
+
+- Edit uncommitted Pinyin in place, display expanded Double Pinyin syllables and place short custom phrases first.
+- Look up characters by stroke or component, show readings and optionally offer emoji after matching words.
+- Report Chinese and English modes to the desktop panel and allow either Ctrl or Shift to switch modes on release. Other keys used with the modifier cancel the tap.
+- Use dictionary weights for short words without preceding text. Improve context-aware word choice, long-sentence ranking and repair, and completion while typing.
+- Update both dictionaries, the Wubi table and five ranking trees. The shared neural network is unchanged.
+
 ## 2.11.0 - 2026-12-04
 
 - Complete unfinished syllables using preceding text and optionally remember repeated continuations on this device. Shift with the completion key accepts only the next word. Hints that duplicate Space are hidden without changing what Tab commits.

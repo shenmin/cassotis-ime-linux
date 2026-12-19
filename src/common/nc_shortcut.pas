@@ -37,6 +37,8 @@ function nc_find_shortcut_action(const config: TncShortcutConfig; const key_code
 function nc_shortcut_is_modifier_only(const shortcut: TncShortcut): Boolean;
 function nc_get_shortcut_validation_issue(const shortcut: TncShortcut): TncShortcutValidationIssue;
 function nc_shortcut_is_valid(const shortcut: TncShortcut): Boolean;
+function nc_shortcut_valid_for_action(const shortcut: TncShortcut;
+    const action: TncShortcutAction): Boolean;
 function nc_shortcut_to_text(const shortcut: TncShortcut): string;
 function nc_try_parse_shortcut(const value: string; out shortcut: TncShortcut): Boolean;
 function nc_shortcut_key_name(const key_code: Word): string;
@@ -77,6 +79,12 @@ function nc_candidate_page_key_matches_next(
     const scheme: TncCandidatePageKeyScheme; const key_code: Word;
     const key_state: TncKeyState): Boolean;
 
+// Ctrl+Left and Ctrl+Right move the caret of the keys being typed a letter at
+// a time. The host hands the engine no other Ctrl or Alt chord but the
+// toggles, and these two only while the engine has keys to edit
+// (preedit_caret is 0 or more).
+function nc_ctrl_moves_preedit_caret(const key_code: Word;
+    const key_state: TncKeyState; const preedit_caret: Integer): Boolean;
 function nc_normalize_second_third_candidate_keys(
     const keys: TncSecondThirdCandidateKeys): TncSecondThirdCandidateKeys;
 function nc_second_third_candidate_keys_to_text(
@@ -134,6 +142,14 @@ implementation
 uses
     SysUtils,
     Classes;
+
+function nc_ctrl_moves_preedit_caret(const key_code: Word;
+    const key_state: TncKeyState; const preedit_caret: Integer): Boolean;
+begin
+    Result := key_state.ctrl_down and not key_state.shift_down and
+        not key_state.alt_down and ((key_code = VK_LEFT) or (key_code = VK_RIGHT)) and
+        (preedit_caret >= 0);
+end;
 
 function normalize_key_code(const key_code: Word): Word;
 begin
@@ -727,7 +743,7 @@ begin
     if (normalized_key = VK_SHIFT) or (normalized_key = VK_CONTROL) or
         (normalized_key = VK_MENU) then
     begin
-        if (normalized_key = VK_SHIFT) and (not shortcut.shift_down) and
+        if (normalized_key in [VK_SHIFT, VK_CONTROL]) and (not shortcut.shift_down) and
             (not shortcut.ctrl_down) and (not shortcut.alt_down) then
         begin
             Exit(svi_none);
@@ -753,6 +769,14 @@ begin
     Result := nc_get_shortcut_validation_issue(shortcut) = svi_none;
 end;
 
+function nc_shortcut_valid_for_action(const shortcut: TncShortcut;
+    const action: TncShortcutAction): Boolean;
+begin
+    Result := nc_shortcut_is_valid(shortcut) and
+        ((normalize_key_code(shortcut.key_code) <> VK_CONTROL) or
+        (action = sa_input_mode_toggle));
+end;
+
 procedure nc_normalize_shortcut_config(var config: TncShortcutConfig);
 var
     action: TncShortcutAction;
@@ -768,7 +792,7 @@ begin
     for action := Low(TncShortcutAction) to High(TncShortcutAction) do
     begin
         shortcut := nc_shortcut_for_action(config, action);
-        if not nc_shortcut_is_valid(shortcut) then
+        if not nc_shortcut_valid_for_action(shortcut, action) then
         begin
             was_disabled := shortcut.disabled;
             shortcut := nc_default_shortcut(action);
@@ -1039,6 +1063,12 @@ begin
             end;
             if SameText(token, 'Ctrl') or SameText(token, 'Control') then
             begin
+                if parts.Count = 1 then
+                begin
+                    key_code := VK_CONTROL;
+                    has_key := True;
+                    Continue;
+                end;
                 if has_key or ctrl_down then
                 begin
                     Exit(False);

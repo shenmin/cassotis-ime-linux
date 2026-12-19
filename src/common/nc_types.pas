@@ -60,8 +60,10 @@ type
     TncFuzzyPinyinRules = set of TncFuzzyPinyinRule;
 
     // cs_wubi: an entry of the Wubi 86 code table (the Wubi/pinyin mixed
-    // scheme); it commits as typed and teaches nothing.
-    TncCandidateSource = (cs_rule, cs_user, cs_quick_input, cs_wubi);
+    // scheme); it commits as typed and teaches nothing. cs_emoji: an emoji
+    // after its word (nc_emoji), the same; the window draws it in colour.
+    TncCandidateSource = (cs_rule, cs_user, cs_quick_input, cs_wubi, cs_emoji,
+        cs_custom_phrase);
     TncCandidateDisplayKind = (cdk_default, cdk_lm_compound, cdk_sentence_prefix);
     TncCandidateSelectionKind = (csk_digits, csk_letters, csk_unlabelled);
     TncInputMode = (im_chinese, im_english);
@@ -119,6 +121,7 @@ type
     TncCustomPhrase = record
         shortcut: string;
         text: string;
+        as_candidate: Boolean;
     end;
     TncCustomPhraseList = TArray<TncCustomPhrase>;
 
@@ -127,6 +130,7 @@ type
         dictionary_variant: TncDictionaryVariant;
         pinyin_scheme: TncPinyinInputScheme;
         wubi_mixed, wubi_context_order, tab_memory: Boolean;
+        emoji_candidates, shuangpin_full_pinyin: Boolean;
         fuzzy_pinyin_enabled: Boolean;
         fuzzy_pinyin_rules: TncFuzzyPinyinRules;
         full_width_mode: Boolean;
@@ -171,6 +175,7 @@ type
         second_third_candidate_keys: TncSecondThirdCandidateKeys;
         select_character_keys: TncSelectCharacterKeys;
         candidate_color_scheme: Integer;
+        shuangpin_full_pinyin: Boolean;
         debug_mode: Boolean;
         dictionary_variant: TncDictionaryVariant;
         shortcuts: TncShortcutConfig;
@@ -185,6 +190,9 @@ type
         // on the same way three times is offered (nc_typed_memory). Off,
         // nothing is kept and nothing kept is used.
         tab_memory: Boolean;
+        // Emoji after the words that have one (nc_emoji): two on a page at
+        // most.
+        emoji_candidates: Boolean;
     end;
 
     TncCandidate = record
@@ -399,6 +407,7 @@ type
         raw_input_selected: Boolean;
         commit_text: string;
         preedit_text: string;
+        preedit_caret: Integer; // Character offset, -1 for the end.
         query_text: string;
         candidates: TncCandidateList;
         selected_index: Integer;
@@ -511,6 +520,7 @@ begin
     value.raw_input_selected := False;
     value.commit_text := '';
     value.preedit_text := '';
+    value.preedit_caret := -1;
     value.query_text := '';
     SetLength(value.candidates, 0);
     value.selected_index := -1;
@@ -529,6 +539,8 @@ begin
     value.pinyin_scheme := pis_full_pinyin;
     value.wubi_context_order := True;
     value.tab_memory := True;
+    value.emoji_candidates := True;
+    value.shuangpin_full_pinyin := False;
     value.fuzzy_pinyin_enabled := False;
     value.fuzzy_pinyin_rules := [];
     value.full_width_mode := False;
@@ -636,6 +648,8 @@ begin
         (left_value.wubi_mixed = right_value.wubi_mixed) and
         (left_value.wubi_context_order = right_value.wubi_context_order) and
         (left_value.tab_memory = right_value.tab_memory) and
+        (left_value.emoji_candidates = right_value.emoji_candidates) and
+        (left_value.shuangpin_full_pinyin = right_value.shuangpin_full_pinyin) and
         (left_value.debug_mode = right_value.debug_mode) and
         (left_value.shortcuts.signature = right_value.shortcuts.signature) and
         ShortcutEqual(left_value.shortcuts.input_mode_toggle,
@@ -654,6 +668,8 @@ begin
     for index := 0 to High(left_value.custom_phrases) do
         if (left_value.custom_phrases[index].shortcut <>
             right_value.custom_phrases[index].shortcut) or
+            (left_value.custom_phrases[index].as_candidate <>
+            right_value.custom_phrases[index].as_candidate) or
             (left_value.custom_phrases[index].text <>
             right_value.custom_phrases[index].text) then Exit(False);
 end;

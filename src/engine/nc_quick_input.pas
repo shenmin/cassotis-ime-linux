@@ -11,8 +11,10 @@ uses
 
 type
     // qik_address: an e-mail address or a URL kept as typed (nc_address_input).
+    // qik_strokes and qik_components: a character typed by its strokes or its
+    // components after u (nc_shape_input).
     TncQuickInputKind = (qik_none, qik_symbols, qik_number, qik_date_alias,
-        qik_symbol_prefix, qik_literal, qik_address);
+        qik_symbol_prefix, qik_literal, qik_address, qik_strokes, qik_components);
     TncQuickInputState = record
         // Retain the Shift entry while editing an invalid command back to valid.
         explicit_entry: Boolean;
@@ -38,8 +40,19 @@ const
 
 function nc_quick_input_kind(const text: string; const scheme: TncPinyinInputScheme;
     const explicit_mode: Boolean = False): TncQuickInputKind;
+// The menu of u (the command empty): six symbol categories, the date, time
+// and weekday on one page (urq), and the strokes (ubh) and the components
+// (ucz) of a character. urq gives the date, then the time and the weekday;
+// the alias rq of full pinyin the date alone.
 function nc_quick_input_candidates(const text: string; const traditional: Boolean;
     const timestamp: TDateTime): TncCandidateList;
+// The keys of a character's strokes or components after u (or uu), without
+// the command ubh or ucz before them: uhs and ubhhs both give hs.
+function nc_shape_input_keys(const text: string): string;
+// The page of ubh or ucz before any key: the five strokes as the characters
+// of one stroke, their keys beside them, and characters by the readings of
+// their components. They commit as any character of the page does.
+function nc_shape_input_guide(const strokes: Boolean; const traditional: Boolean): TncCandidateList;
 // The address as typed, then its completions.
 function nc_quick_address_candidates(const text: string;
     const completions: TArray<string>): TncCandidateList;
@@ -55,7 +68,7 @@ procedure nc_insert_quick_candidates(var candidates: TncCandidateList;
 implementation
 
 uses
-    Math, nc_platform_compat, nc_address_input;
+    Math, nc_platform_compat, nc_address_input, nc_shape_input;
 
 procedure TncQuickInputState.clear;
 begin
@@ -64,8 +77,15 @@ end;
 
 function TncQuickInputState.exclusive: Boolean;
 begin
-    Result := kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_literal, qik_address];
+    Result := kind in [qik_symbols, qik_number, qik_symbol_prefix, qik_literal, qik_address,
+        qik_strokes, qik_components];
 end;
+
+const
+    // The commands of strokes and components (笔画, 拆字). No stroke key is
+    // b and no syllable begins cz, so the keys after u never begin so.
+    c_stroke_command = 'bh';
+    c_component_command = 'cz';
 
 function nc_quick_input_command(const text: string): string;
 begin
@@ -74,9 +94,49 @@ begin
     if (Result <> '') and (Result[1] = 'u') then Delete(Result, 1, 1);
 end;
 
+function nc_shape_input_keys(const text: string): string;
+begin
+    Result := nc_quick_input_command(text);
+    if Result.StartsWith(c_stroke_command) or Result.StartsWith(c_component_command) then
+        Delete(Result, 1, 2);
+end;
+
+function nc_shape_input_guide(const strokes: Boolean; const traditional: Boolean): TncCandidateList;
+
+    procedure add(const text, comment: string);
+    var item: TncCandidate;
+    begin
+        item := Default(TncCandidate);
+        item.text := text;
+        item.comment := comment;
+        item.source := cs_quick_input;
+        Result := Result + [item];
+    end;
+
+begin
+    Result := nil;
+    if strokes then
+    begin
+        if traditional then
+        begin
+            add('一', '橫 h'); add('丨', '豎 s'); add('丿', '撇 p'); add('丶', '點 n'); add('乙', '折 z');
+        end
+        else
+        begin
+            add('一', '横 h'); add('丨', '竖 s'); add('丿', '撇 p'); add('丶', '点 n'); add('乙', '折 z');
+        end;
+    end
+    else
+    begin
+        // Each is the first character its keys give, in both variants.
+        add('明', 'riyue'); add('好', 'nvzi'); add('森', 'mumumu');
+        add('品', 'koukoukou'); add('犇', 'niuniuniu');
+    end;
+end;
+
 function nc_quick_input_kind(const text: string; const scheme: TncPinyinInputScheme;
     const explicit_mode: Boolean): TncQuickInputKind;
-var key: string; idx: Integer;
+var key: string; idx: Integer; shape: Boolean;
 begin
     Result := qik_none;
     // In every scheme: the keys that begin an address read as no syllable.
@@ -90,9 +150,27 @@ begin
                     (key = 'sx') or (key = 'jt') or (key = 'dw') or
                     (key = 'bd') or (key = 'rq') or (key = 'sj') or
                     (key = 'xq') then Exit(qik_symbols);
+                // ubh and ucz, from the menu or typed, and the keys after
+                // them; in every scheme, as the other commands.
+                if key.StartsWith(c_stroke_command) and
+                    ((Length(key) = 2) or nc_is_stroke_keys(Copy(key, 3, MaxInt))) then
+                    Exit(qik_strokes);
+                if key.StartsWith(c_component_command) and
+                    ((Length(key) = 2) or nc_is_component_keys(Copy(key, 3, MaxInt))) then
+                    Exit(qik_components);
+                // Strokes (h s p n z) have no vowel, the readings of
+                // components always one, and no pinyin begins with u: us is
+                // 竖 now, usx still the command. Double pinyin reads u as an
+                // initial, and Shift+U before a letter still decodes so
+                // (Uh is shang in Xiaohe): there strokes and components
+                // follow Uu, the menu.
+                shape := (scheme = pis_full_pinyin) or
+                    ((Length(text) >= 2) and CharInSet(text[2], ['u', 'U']));
+                if shape and nc_is_stroke_keys(key) then Exit(qik_strokes);
                 if (scheme = pis_full_pinyin) and (Length(key) = 1) and
                     CharInSet(key[1], ['f', 'x', 's',
-                    'j', 'd', 'b', 'r']) then Exit(qik_symbol_prefix);
+                    'j', 'd', 'b', 'r', 'c']) then Exit(qik_symbol_prefix);
+                if shape and nc_is_component_keys(key) then Exit(qik_components);
             end;
         'i', 'I', 'v', 'V':
             begin
@@ -216,6 +294,35 @@ var
         for value in values.Split(['|']) do add(value);
     end;
 
+    procedure dates;
+    begin
+        DecodeDate(timestamp, year, month, day);
+        add(Format('%d年%d月%d日', [year, month, day]));
+        add(FormatDateTime('yyyy-mm-dd', timestamp));
+        add(FormatDateTime('yyyy"/"mm"/"dd', timestamp));
+    end;
+
+    procedure times;
+    begin
+        add(FormatDateTime('hh":"nn":"ss', timestamp));
+        add(FormatDateTime('yyyy-mm-dd hh":"nn":"ss', timestamp));
+    end;
+
+    procedure weekdays;
+    var names: string;
+    begin
+        names := '日一二三四五六';
+        add('星期' + names[DayOfWeek(timestamp)]);
+        if traditional then add('週' + names[DayOfWeek(timestamp)])
+        else add('周' + names[DayOfWeek(timestamp)]);
+    end;
+
+    procedure set_comment(const index: Integer; const simplified, traditional_text: string);
+    begin
+        if traditional then Result[index].comment := traditional_text
+        else Result[index].comment := simplified;
+    end;
+
 begin
     Result := nil;
     if nc_is_address_input(text) then
@@ -224,20 +331,16 @@ begin
     key := nc_quick_input_command(text);
     if key = '' then
     begin
-        for body in ['fh', 'xh', 'sx', 'jt', 'dw', 'bd', 'rq', 'sj', 'xq'] do
+        // Nine entries, a page of the default size: usj and uxq are still
+        // typed, their pages being part of urq's.
+        for body in ['fh', 'xh', 'sx', 'jt', 'dw', 'bd', 'rq', c_stroke_command,
+            c_component_command] do
             add('u' + body);
-        Result[0].comment := '特殊符号'; Result[1].comment := '数字序号';
-        Result[2].comment := '数学符号'; Result[3].comment := '箭头';
-        Result[4].comment := '单位'; Result[5].comment := '标点';
-        Result[6].comment := '日期'; Result[7].comment := '时间';
-        Result[8].comment := '星期';
-        if traditional then
-        begin
-            Result[0].comment := '特殊符號'; Result[1].comment := '數字序號';
-            Result[2].comment := '數學符號'; Result[3].comment := '箭頭';
-            Result[4].comment := '單位'; Result[5].comment := '標點';
-            Result[7].comment := '時間';
-        end;
+        set_comment(0, '特殊符号', '特殊符號'); set_comment(1, '数字序号', '數字序號');
+        set_comment(2, '数学符号', '數學符號'); set_comment(3, '箭头', '箭頭');
+        set_comment(4, '单位', '單位'); set_comment(5, '标点', '標點');
+        set_comment(6, '日期时间', '日期時間');
+        set_comment(7, '笔画', '筆畫'); set_comment(8, '拆字', '拆字');
     end
     else if key = 'fh' then
         symbols('★|☆|●|○|◆|◇|■|□|▲|△|▼|▽|✓|✗|√|×|※|∞|©|®|™|…|§|¶|·|◎|⊙|⊕|⊗')
@@ -253,23 +356,19 @@ begin
         symbols('，|。|、|；|：|？|！|“|”|‘|’|（|）|《|》|〈|〉|【|】|〔|〕|「|」|『|』|…|—|·')
     else if key = 'rq' then
     begin
-        DecodeDate(timestamp, year, month, day);
-        add(Format('%d年%d月%d日', [year, month, day]));
-        add(FormatDateTime('yyyy-mm-dd', timestamp));
-        add(FormatDateTime('yyyy"/"mm"/"dd', timestamp));
+        dates;
+        // urq is the menu's page of the date and the time; the alias rq
+        // adds the date alone to pinyin's page.
+        if CharInSet(text[1], ['u', 'U']) then
+        begin
+            times;
+            weekdays;
+        end;
     end
     else if key = 'sj' then
-    begin
-        add(FormatDateTime('hh":"nn":"ss', timestamp));
-        add(FormatDateTime('yyyy-mm-dd hh":"nn":"ss', timestamp));
-    end
+        times
     else if key = 'xq' then
-    begin
-        key := '日一二三四五六';
-        add('星期' + key[DayOfWeek(timestamp)]);
-        if traditional then add('週' + key[DayOfWeek(timestamp)])
-        else add('周' + key[DayOfWeek(timestamp)]);
-    end
+        weekdays
     else if CharInSet(text[1], ['i', 'I', 'v', 'V']) then
     begin
         body := Copy(text, 2, MaxInt);

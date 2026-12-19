@@ -17,7 +17,24 @@ Both benchmarks are derived from the developer's own novel,
 (Chinese title: **永恒的舞动**). Benchmark cases are kept separate from the
 corresponding model-training data.
 
-## Frozen v2.11.0 Baseline
+## Frozen v2.12.0 Baseline
+
+The [engine](https://github.com/shenmin/cassotis-ime/releases/tag/v2.12.0) and
+[lexicon](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.12.0)
+are pinned to v2.12.0. All five case sets and the character language model
+are unchanged. Five rankers were updated along with lexical entries,
+readings and frequencies. Short words without context use dictionary
+weights, not the promotion table. Stroke/component and emoji tables are
+separate from the reading records below.
+
+
+| Input | Simplified | Traditional |
+| --- | ---: | ---: |
+| Base reading records (including single characters) | 276,919 | 279,700 |
+| Single-character reading records | 24,163 | 24,353 |
+| General / conversational frequency records | 214,204 / 117,136 | 216,096 / 117,827 |
+
+## Previous v2.11.0 Baseline
 
 The [engine](https://github.com/shenmin/cassotis-ime/releases/tag/v2.11.0) and
 [lexicon](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.11.0)
@@ -353,6 +370,63 @@ latency, and Linux process RSS/high-water marks. Memory events contain only
 the track and case identifier. It writes every non-Top1 result to
 `long-failures.tsv` or `short-failures.tsv`; those files are local diagnostics,
 not ignored failures, and are not included in binary release assets.
+
+## v2.12.0 Native Measurements
+
+Runs on two 8-vCPU Ubuntu 26.04.1 VMs used the same frozen dictionaries and cases. Each machine ran one corpus suite at a time. The four full-query tracks used eight model threads; the incremental replay used four and measured the foreground key separately from the settled hint. All five waited for results without model deadlines. These are not interactive production timeouts.
+
+| Architecture | Suite | Top1 | Top2 | Mean (ms) | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | Long sentence | 13928/16300 (85.45%) | 14832/16300 (90.99%) | 152.819 | 143 | 279 | 920 |
+| x86_64 | Short, no context | 60916/65000 (93.72%) | 63680/65000 (97.97%) | 4.203 | 3 | 10 | 78 |
+| x86_64 | Short, with context | 63505/65000 (97.70%) | 64694/65000 (99.53%) | 8.212 | 7 | 20 | 75 |
+| aarch64 | Long sentence | 13928/16300 (85.45%) | 14832/16300 (90.99%) | 119.071 | 109 | 221 | 916 |
+| aarch64 | Short, no context | 60916/65000 (93.72%) | 63680/65000 (97.97%) | 4.551 | 3 | 12 | 76 |
+| aarch64 | Short, with context | 63505/65000 (97.70%) | 64694/65000 (99.53%) | 8.311 | 7 | 21 | 99 |
+
+| Architecture | Contested Top1, no context | Top2, no context | Top1, with context | Top2, with context |
+| --- | ---: | ---: | ---: | ---: |
+| x86_64 | 8809/11685 (75.39%) | 10648/11685 (91.13%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) |
+| aarch64 | 8809/11685 (75.39%) | 10648/11685 (91.13%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) |
+
+Short completion: 12,831 opportunities from 65,000 inputs.
+
+| Architecture | Hits | Saved keys | Average saved | Stable pairs | Mean (ms) | P50 | P95 | Max | Key P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | 10632/12831 (82.86%) | 28260 | 2.658 | 2213/2272 (97.40%) | 18.270 | 13.619 | 55.841 | 225.137 | 2.036 |
+| aarch64 | 10632/12831 (82.86%) | 28260 | 2.658 | 2213/2272 (97.40%) | 12.938 | 10.594 | 37.014 | 154.118 | 2.157 |
+
+Long continuation after typing the full query: a hit can be a correct prefix rather than a whole sentence.
+
+| Architecture | Local hits | Predictive coverage | Whole sentences | Saved keys | Mean (ms) | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | 3982/16300 (24.43%) | 16161/16300 (99.15%) | 199 | 9683 | 126.902 | 112 | 240 | 642 |
+| aarch64 | 3982/16300 (24.43%) | 16161/16300 (99.15%) | 199 | 9683 | 96.632 | 85 | 186 | 522 |
+
+Incremental typing: 1,018 sentences, no personal dictionary or warm-up. The last key is excluded from early-hint precision; its hint is not a prediction.
+
+| Architecture | Sentences | Keys saved / baseline | Correct / early hints | Tabs accepted | Key P95 (ms) | Hint P95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | 1018 | 12403/35563 (34.88%) | 3873/16790 (23.07%) | 3049 | 63.261 | 90.038 |
+| aarch64 | 1018 | 12403/35563 (34.88%) | 3873/16790 (23.07%) | 3049 | 68.01 | 94.669 |
+
+| Architecture | Replay path | Mean (ms) | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | Foreground key | 16.37 | 8.103 | 63.261 | 309.062 |
+| x86_64 | Settled hint | 38.363 | 29.614 | 90.038 | 384.6 |
+| aarch64 | Foreground key | 17.982 | 9.368 | 68.01 | 310.152 |
+| aarch64 | Settled hint | 41.386 | 32.916 | 94.669 | 394.294 |
+
+Changes in hits and saved keys since v2.11.0, using the same cases and scoring rules.
+
+| Architecture | Long Top1 | Long Top2 | Short Top1 without context | Short Top2 without context | Short Top1 with context | Short Top2 with context | Short completion | Long continuation | Long saved keys | Replay saved keys |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | +49 | +37 | -363 | -157 | +5 | +132 | +37 | +12 | +15 | +1359 |
+| aarch64 | +49 | +37 | -363 | -157 | +5 | +132 | +37 | +12 | +15 | +1359 |
+
+Without preceding text, dictionary weights alone now order short words. Top1 fell by 363 cases (0.56 percentage points). With context, Top1 gained 5 cases and Top2 gained 132. Incremental replay saved 34.88% of keystrokes, up from 31.05%.
+
+Peak RSS during the candidate benchmark: 403.0 MiB (x86_64) and 407.7 MiB (aarch64); not idle memory.
 
 ## v2.11.0 Native Measurements
 

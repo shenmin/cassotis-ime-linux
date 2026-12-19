@@ -52,6 +52,20 @@ type
             out logp: TArray<Single>; out query_logp: TArray<Single>): Integer;
     end;
 
+    { Optional: texts scored without a context and after one in a single run
+      (a graph run costs about 4.7 ms however small: Language Model Calls).
+      cached_plain_scores answers the context-free scores only where every
+      text is already known without the model; score_texts_plain_and_context
+      scores both views of every text or none (False: make the two calls).
+      The scores are those score_texts gives for each view. }
+    IncCharLmPlainAndContext = interface
+        ['{4CD2E16D-8794-4807-85ED-152437A660C0}']
+        function cached_plain_scores(const texts: TArray<string>;
+            out logp: TArray<Single>): Boolean;
+        function score_texts_plain_and_context(const context: string;
+            const texts: TArray<string>; out plain_logp, context_logp: TArray<Single>): Boolean;
+    end;
+
     { Optional: the greedy continuation of text after context, at most
       max_chars Han characters (one per element of chars), each with its
       log-probability under the full distribution. Returns how many characters
@@ -94,6 +108,7 @@ type
         weight: Integer;
         popularity_prior: Integer;
         corpus_score: Integer;
+        word_frequency, conversation_frequency: Integer;
         engine_lm_score: Integer;
         source_count: Integer;
         prefix_anchored: Boolean;
@@ -105,6 +120,11 @@ type
         // Its characters read the typed keys only by taking a complete
         // syllable as the beginning of a longer one (螺线管 for "luoxia").
         misreads_typed_keys: Boolean;
+        // A dictionary word of c_char_lm_completion_tail_weight or less (a word
+        // a lexicon batch keeps at the bottom of its key), never the incumbent:
+        // it stands behind the other entries, and it moves none of their
+        // features, nor the first call or the lead (prepare_one_key_rerank).
+        tail: Boolean;
     end;
 
     { Engine evidence for a long-sentence pool candidate, filled by the final
@@ -132,6 +152,9 @@ type
         display_score: Integer;
         user: Boolean;
         word_frequency: Integer;
+        // The dictionary's character n-gram score of the text, read from the
+        // beginning of a text (TncSqliteDictionary.get_char_lm_text_scores).
+        char_ngram: Integer;
     end;
 
 const
@@ -155,11 +178,9 @@ const
     { Short-word choice with left context: the visible exact entries for the
       input (prefix completions excluded), at most this many in page order. }
     c_char_lm_short_choice_limit = 8;
-    { The choice looks at the context-free scores first, which the host keeps.
-      When the ranker's best candidate leads the next by at least this on
-      those alone, the call with the context is left out. The frequency-aware
-      tree needs a wider lead before skipping context than its predecessor. }
     c_char_lm_short_plain_lead = 6.0;
+    // Skip the context run only when the plain view strongly favors word one.
+    c_char_lm_short_skip_lead = 8.0;
     { Minimum ranker probability for a continuation. A higher floor also removes useful hints when typing syllables incrementally. }
     c_char_lm_tab_min_probability = 0.03;
     { Stop greedy extension at the source-specific probability floor. Dictionary continuations require more evidence than the model's own next character. }
@@ -169,6 +190,45 @@ const
     { For an unfinished syllable, compare only characters that match the letters already typed. Extension uses a separate probability floor. }
     c_char_lm_partial_min_probability = 0.05;
     c_char_lm_partial_extend_probability = 0.4;
+    { Since 2026-12-18 what follows such a character is taken by the letters
+      the hint saves (nc_char_lm_extend_continuation with saved_letters; the
+      letters of a character's syllable from nc_char_syllable_letters.inc).
+      A hint is taken when it saves two keys beyond the key that takes it.
+      While it saves fewer it has nothing to lose, and the next character is
+      added at c_char_lm_tab_extend_low_probability; from there on a wrong
+      character more loses the keys the hint saves (net) where a right one
+      saves about two more than taking the hint and going on would, so it
+      needs net / (net + c_char_lm_tab_extend_cost). The one probability for
+      every character (0.4) had cut hints that were worth nothing yet (的
+      saves one key, and what follows it rarely reaches 0.4) and made hints
+      already worth taking into longer ones that were wrong as a whole. Tab
+      typing on the tuning subsets (300 held-out sentences with their text,
+      750 official short words after their clause; keys saved, hints right):
+      as before 2231 / 15.32% and 3370 / 25.62%; the low probability 0.4,
+      0.25 and 0.15 at a cost of 2: 2295 / 16.35% and 3375 / 26.52%, 2359 /
+      15.24% and 3451 / 24.86%, 2409 / 13.51% and 3481 / 23.38%; a cost of
+      1.5 and of 3 at 0.25: 2362 / 15.54% and 3450 / 25.23%, 2347 / 14.73%
+      and 3471 / 24.44%.
+      Ablation tab_extend_by_gain. }
+    c_char_lm_tab_extend_low_probability = 0.25;
+    c_char_lm_tab_extend_cost = 1.5;
+    { The Tab worker's own reading of the typed syllables
+      (nc_char_lm_extend_readings; nc_local_completion_host): the syllables
+      it reads at most, the readings it keeps a syllable, and how much more
+      the page's first reading weighs than the model's probability gives it
+      (exp of the prior). Three syllables: below the four from which the
+      long continuation's tree answers. Read up to six, typing gained little
+      more (the tuning sentences 2425 -> 2439 keys saved, hints right 17.03%
+      -> 16.86%), and a hint asked once behind four to six syllables with
+      nothing before the sentence, as the cut benchmark asks, lost: 2,000
+      held-out sentences 451 -> 394 hits and 1069 -> 1022 saved keys, where
+      the worker's reading without a context is no better than the decoded
+      page (a right typed part made wrong 33 times, a wrong one right 14)
+      and the tree's continuation of a right one is. Ablation
+      tab_own_reading. }
+    c_char_lm_reading_syllables = 3;
+    c_char_lm_reading_width = 3;
+    c_char_lm_reading_prior = 1.0;
     { If the letters already form a syllable, a character from a longer reading must clear this stricter floor before displacing the typed reading. }
     c_char_lm_partial_syllable_min_probability = 0.35;
     { The characters of text before the input from which the model's own
@@ -186,21 +246,13 @@ const
     { The characters asked about a call of the query interface, and in all. }
     c_char_lm_partial_query_chars = 64;
     c_char_lm_partial_max_chars = 128;
-    { One-key completion rerank: the dictionary pool, then the rerank-only
-      extras (lookup_one_key_completion_extras) up to this many, plus the
-      incumbent choice. Twelve pool entries were the limit until the extras:
-      in 7.5% of the opportunities of the fiction one-key dev set the target
-      was a dictionary word outside the pool. }
-    c_char_lm_completion_limit = 48;
-    { Score the leading dictionary entries, the incumbent and the strongest remaining entries by cheap lexical evidence. Expand the pool only if the first pass leaves a close decision. }
-    c_char_lm_completion_head = 8;
-    c_char_lm_completion_first = 18;
-    c_char_lm_completion_wide_gap = 0.90;
+    // Score the incumbent and the strongest entries by their own evidence.
+    c_char_lm_completion_limit = 64;
     c_char_lm_completion_pick_popularity = 1.5;
     c_char_lm_completion_pick_corpus = 0.5;
     c_char_lm_completion_pick_anchored = 120.0;
-    c_char_lm_completion_pick_rank = 12.0;
-    c_char_lm_completion_no_extension_logp = -10.0;
+    c_char_lm_completion_features = 26;
+    c_char_lm_completion_tail_weight = 20;
 
 { Chooses the long-sentence top1 from the final complete pool and the visible
   top1. pool holds the final ranking's candidates in their original order with
@@ -212,7 +264,10 @@ const
   context), its pool position and final rank, the earlier score LM - w *
   ln(pool position) + bonus * [is visible] and the engine evidence; ties keep
   the earlier text. Returns True when the candidates were scored: chosen is
-  the model's first (it can be the visible top1) and second its runner-up. }
+  the model's first (it can be the visible top1) and second its runner-up.
+  With a context the texts are scored after it, by the same tree (a tree fit
+  on such calls did no better, 2026-12-07), and the node budget grows by the
+  context's length, so that the texts scored are those scored without one. }
 function nc_char_lm_choose_long(const model: IncCharLm; const context: string;
     const pool: TArray<TncCharLmLongCandidate>; const visible: string;
     const expected_units: Integer; out chosen, second: string;
@@ -228,12 +283,12 @@ function nc_char_lm_choose_short_top(const model: IncCharLm; const context: stri
   entries for the input (the first c_char_lm_short_choice_limit, page order)
   by a gradient-boosted ranker over log P(text | context), log P of its first
   one and two characters, log P(text) without context, the dictionary weight,
-  the display score and the page position. Without a left context, and when
-  the context-free scores alone give a lead of c_char_lm_short_plain_lead,
-  the choice is made from those (nc_short_context_gbdt); with the context it
-  is made by a ranker fit on choices with a context alone
-  (nc_short_with_context_gbdt). Ties keep the earlier candidate. Returns
-  False when nothing was scored. }
+  reading frequency and character n-grams. The runtime bypasses this call
+  without a left context (except for ablations); with one the choice is
+  made by the average of a ranker fit on choices with a context alone
+  (nc_short_with_context_gbdt) and the detail ranker
+  (nc_short_context_detail_gbdt) over every word. Ties keep the earlier
+  candidate. Returns False when nothing was scored. }
 function nc_char_lm_choose_short(const model: IncCharLm; const context: string;
     const candidates: TArray<TncCharLmShortCandidate>; out best_index: Integer): Boolean; overload;
 { The optional second slot changes only after a first-slot promotion, and
@@ -265,7 +320,8 @@ function nc_char_lm_choose_continuation(const model: IncCharLm; const context: s
   the first character below min_probability ('' when the model cannot
   continue). }
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
-    text: string; const min_probability: Double): string;
+    text: string; const min_probability: Double;
+    const saved_letters: Integer = -1): string;
 
 { A syllable still being typed after base (the reading of the syllables
   before it; '' at the start of the input, which then needs a context): among
@@ -288,6 +344,32 @@ function nc_char_lm_choose_partial(const model: IncCharLm; const context, base: 
 function nc_char_lm_next_char(const model: IncCharLm; const context, text: string;
     out next_char: string; out probability: Double): Boolean;
 
+type
+    { A reading of typed syllables and log P(reading | context). }
+    TncCharLmReading = record
+        text: string;
+        logp: Double;
+    end;
+
+{ One syllable more of the typed syllables read by the model after context:
+  each of the readings so far (previous; nothing for the first syllable)
+  followed by each of the syllable's characters (chars, the dictionary's),
+  the width most probable kept, best first. The characters' probabilities
+  come from the rows after the readings (IncCharLmQuery), which the handle
+  keeps, so a step runs only what it has not scored. False when the model
+  cannot be asked or reads none of the characters. }
+function nc_char_lm_extend_readings(const model: IncCharLm; const context: string;
+    const previous: TArray<TncCharLmReading>; const chars: TArray<string>;
+    const width: Integer; out readings: TArray<TncCharLmReading>): Boolean;
+
+{ log P of each of chars as the next character after each of texts (a text
+  '' stands for the end of the context, which then has to hold a character),
+  and log P(text | context) of each text; c_char_lm_no_logp where the model
+  has no answer. False when the model cannot be asked. }
+function nc_char_lm_query_after(const model: IncCharLm; const context: string;
+    const texts, chars: TArray<string>; out text_logp: TArray<Double>;
+    out char_logp: TArray<TArray<Double>>): Boolean;
+
 { Development only: the thresholds of the Tab area's hints, read once from
   CASSOTIS_TAB_PARTIAL (minimum share, extension probability, minimum share
   where the letters are a syllable, the minimum share without text before
@@ -308,40 +390,77 @@ function nc_char_lm_dictionary_yield_probability: Double;
 function nc_char_lm_dictionary_plain_yield_probability: Double;
 function nc_char_lm_tab_extend_lm_next_probability: Double;
 function nc_char_lm_tab_extend_word_probability: Double;
+{ Development only: values of the Tab area's and the long repair's rules for
+  a tuning run, read once from CASSOTIS_TAB_RULES as name=value pairs
+  separated by commas (ext_low, ext_cost, ext_syllable, read, read_prior,
+  read_longer, long_second); without the variable every rule has its
+  constant. }
+function nc_char_lm_tab_rule(const name: string; const default_value: Double): Double;
+{ The syllables of an input the Tab worker reads itself (0: none). }
+function nc_char_lm_reading_syllables: Integer;
+{ The letters a typist types for text: the letters of each character's
+  syllable by its heaviest reading (nc_char_syllable_letters.inc), three for
+  a character the table lacks. }
+function nc_char_lm_syllable_letters(const text: string): Integer;
 
-{ Chooses the one-key completion with a gradient-boosted ranker over
-  log P(text | context), dictionary evidence, length and each candidate's
-  standing in the group (nc_one_key_completion_gbdt): first among the leading
-  c_char_lm_completion_first pool entries and the incumbent (the established
-  ranker's choice), and when that leaves no clear lead, again among all
-  c_char_lm_completion_limit entries, which costs a second LM call.
-  typed_units is the number of typed syllables. As in the established ranker,
-  a candidate accepted fewer times or rejected more often than the incumbent
-  never replaces it (nc_char_lm_completion_may_replace). Returns False when the
+{ Chooses the one-key completion with a gradient-boosted ranker
+  (nc_one_key_completion_gbdt) that reads each entry by itself: log P(text |
+  context), its dictionary evidence, general and conversation frequencies,
+  length, the cost of its last character and of its untyped part, and the gain
+  the context gives the entry and its typed part. The LM scores come from
+  one call over the entries and their prefixes, and one more without the
+  context where there is one. No feature reads another entry, so an entry that
+  does not win changes no other entry's score (since 2026-12-12; before, the
+  scores against the incumbent's and the entry's prefixes and extensions in the
+  pool, and a lexicon batch's word that became the incumbent and lost could
+  hand the choice to a third entry). The choice is the best score of the best
+  tier (nc_char_lm_completion_tier) among the incumbent and the entries whose
+  own evidence looks best (nc_char_lm_completion_own_order), ties to the
+  earlier. typed_units is the number of typed syllables. Returns False when the
   model cannot score, leaving the incumbent in place. }
 function nc_char_lm_choose_completion(const model: IncCharLm; const context: string;
     const candidates: TArray<TncCharLmCompletionCandidate>; const incumbent_index,
     typed_units: Integer; out best_index: Integer): Boolean;
 
-{ The user's records allow challenger to replace incumbent: accepted at least
-  as often and rejected no more often. Three kinds do not replace it whatever
-  the LM prefers, as the engine's own ranker holds with a context:
-  - a completion without dictionary popularity (a transition stitched from
-    two words) whose words do not end where the keys end (落|下的, 落|下来
-    for "luoxia", where the keys spell the word 落下) when the incumbent's
-    do and the dictionary knows it (是|一个 for "shiyi" is a word of its
-    own and may win), unless the user accepted it more often;
-  - a cold specialist phrase (layer 3, popularity under 300, accepted less
-    than twice) when the incumbent is a general completion with at least its
-    popularity and corpus evidence: its shorter text is what makes its LM
-    sum larger (落下灰 of 放射性落下灰 above 落霞与孤鹜齐飞);
-  - a text that reads the keys only by taking a complete syllable as the
-    beginning of a longer one (螺线管, luo xian guan, for "luoxia") when the
-    incumbent reads them as typed, unless the user accepted it more often:
-    the established ranker's pool holds no such reading, the rerank's extras
-    from the dictionary's key range do. }
-function nc_char_lm_completion_may_replace(const challenger,
-    incumbent: TncCharLmCompletionCandidate): Boolean;
+{ The look without the LM at a completion's own evidence: the engine's n-gram
+  score a character, its popularity, its corpus evidence and whether its first
+  characters are a word of the typed syllables. }
+function nc_char_lm_completion_pre_score(const candidate: TncCharLmCompletionCandidate): Double;
+
+{ The entries of a rerank pool in the order the rerank takes them: the
+  incumbent first, then the others by their own look
+  (nc_char_lm_completion_pre_score), the tail entries behind them, the text on a
+  tie. The pool is cut at c_char_lm_completion_limit of them. No entry's place
+  depends on where the pool put it, so an entry that joins with a weaker look
+  than the others moves no other entry out (since 2026-12-11). }
+function nc_char_lm_completion_own_order(const candidates: TArray<TncCharLmCompletionCandidate>;
+    const incumbent_index: Integer): TArray<Integer>;
+
+{ The tier of a rerank entry, the lower the better; the rerank chooses within
+  the best tier present. 0: the user accepted the completion more often than
+  rejected it; 1: an entry the evidence leaves free; 2: a completion neither
+  anchored (its first characters a word of the typed syllables) nor popular,
+  a transition stitched from two words whose words need not end where the keys
+  end (落|下的 for "luoxia", where the keys spell 落下); 3: a text that reads the
+  keys only by taking a complete syllable as the beginning of a longer one
+  (螺线管, luo xian guan, for "luoxia": the established ranker's pool holds no
+  such reading, the rerank's extras from the dictionary's key range do); 4:
+  rejected more often than accepted. Until 2026-12-12 these held a challenger
+  back against the incumbent alone (accepted less often or rejected more often
+  than the incumbent, misreading keys it reads, neither anchored nor popular
+  against an anchored popular incumbent), and with them a cold specialist
+  phrase against a general incumbent: against the incumbent they read the
+  pool, so that a batch's word that became the incumbent changed what the
+  others could win. As tiers of the entry alone (simulated over the rerank's
+  choices on the official pools, seed 7, without / with a context) the
+  misreading cost nothing (9539 / 10556, as with no tier), the completion
+  neither anchored nor popular 7 / 3 and the cold specialist phrase 84 / 107
+  cases, which went (the lexicon's vertical penalty still lowers such a
+  phrase's popularity); the pairwise rules had moved -2 / +1. Tier 2 stays for
+  "luoxia": the tree alone puts 落下的 (luo xia de, more often la xia de)
+  above 落下帷幕 and 落霞与孤鹜齐飞 there, as tier 3 keeps 想清楚 (xiang qing)
+  off "xiangqin" and 项目经理 off "xiangmujin". }
+function nc_char_lm_completion_tier(const candidate: TncCharLmCompletionCandidate): Integer;
 
 function nc_char_lm_code_point_count(const text: string): Integer;
 
@@ -355,6 +474,9 @@ var
     { Diagnostics only: when set, receives each scored long-sentence candidate
       (text and features, tab-separated). }
     nc_char_lm_long_trace: TncCharLmTrace;
+    { Diagnostics only: when set, receives each entry the one-key rerank
+      scores (text, tier, score and features, tab-separated). }
+    nc_char_lm_completion_trace: TncCharLmTrace;
 
 const
     // nc_conversation_keeps_first: 100 is ten times as often.
@@ -387,7 +509,7 @@ function nc_conversation_keeps_first(const first_weight, choice_weight,
 
 implementation
 
-uses Generics.Collections, Generics.Defaults, nc_types;
+uses Generics.Collections, Generics.Defaults, nc_types, nc_long_ablation;
 
 // Delphi Win64 performs Single arithmetic in Double precision. Preserve that
 // evaluation order when exporting features to the shared GBDT parameters.
@@ -407,21 +529,6 @@ begin
     Result := Length(left) - Length(right);
 end;
 
-procedure sort_ordinal(var values: TArray<string>);
-var i, j: Integer; value: string;
-begin
-    for i := 1 to High(values) do
-    begin
-        value := values[i];
-        j := i;
-        while (j > 0) and (compare_ordinal(value, values[j - 1]) < 0) do
-        begin
-            values[j] := values[j - 1];
-            Dec(j);
-        end;
-        values[j] := value;
-    end;
-end;
 
 const
     // Tail and next words are scored in rank order while the packed trie of
@@ -858,6 +965,80 @@ begin
             c_char_lm_dictionary_plain_yield_probability, DefaultFormatSettings);
 end;
 
+{$I nc_char_syllable_letters.inc}
+
+function nc_char_lm_syllable_letters(const text: string): Integer;
+const
+    c_unknown_letters = 3;
+var
+    idx, first, last, middle, code: Integer;
+    found: Boolean;
+begin
+    Result := 0;
+    for idx := 1 to Length(text) do
+    begin
+        code := Ord(text[idx]);
+        // The second half of a pair counts with the first.
+        if (code >= $DC00) and (code <= $DFFF) then
+            Continue;
+        first := 0;
+        last := High(c_char_syllable_codes);
+        found := False;
+        while first <= last do
+        begin
+            middle := (first + last) shr 1;
+            if c_char_syllable_codes[middle] = code then
+            begin
+                Inc(Result, c_char_syllable_letters[middle]);
+                found := True;
+                Break;
+            end;
+            if c_char_syllable_codes[middle] < code then
+                first := middle + 1
+            else
+                last := middle - 1;
+        end;
+        if not found then
+            Inc(Result, c_unknown_letters);
+    end;
+end;
+
+var
+    g_tab_rules_read: Boolean;
+    g_tab_rule_names: TArray<string>;
+    g_tab_rule_values: TArray<Double>;
+
+function nc_char_lm_tab_rule(const name: string; const default_value: Double): Double;
+var
+    part: string;
+    at, idx: Integer;
+begin
+    if not g_tab_rules_read then
+    begin
+        g_tab_rules_read := True;
+        for part in GetEnvironmentVariable('CASSOTIS_TAB_RULES').Split([',']) do
+        begin
+            at := Pos('=', part);
+            if at < 2 then
+                Continue;
+            g_tab_rule_names := g_tab_rule_names + [LowerCase(Trim(Copy(part, 1, at - 1)))];
+            g_tab_rule_values := g_tab_rule_values + [StrToFloatDef(Trim(Copy(part, at + 1,
+                MaxInt)), 0.0, DefaultFormatSettings)];
+        end;
+    end;
+    Result := default_value;
+    for idx := 0 to High(g_tab_rule_names) do
+        if g_tab_rule_names[idx] = name then
+            Exit(g_tab_rule_values[idx]);
+end;
+
+function nc_char_lm_reading_syllables: Integer;
+begin
+    if nc_long_ablated(la_tab_own_reading) then
+        Exit(0);
+    Result := Round(nc_char_lm_tab_rule('read', c_char_lm_reading_syllables));
+end;
+
 function nc_char_lm_tab_extend_lm_next_probability: Double;
 begin
     read_partial_thresholds;
@@ -1035,8 +1216,158 @@ begin
     Result := True;
 end;
 
+function nc_char_lm_query_after(const model: IncCharLm; const context: string;
+    const texts, chars: TArray<string>; out text_logp: TArray<Double>;
+    out char_logp: TArray<TArray<Double>>): Boolean;
+var
+    query_model: IncCharLmQuery;
+    head, tail: string;
+    asked, query_chars, scored_texts: TArray<string>;
+    next_texts: TArray<Integer>;
+    logp, query_logp: TArray<Single>;
+    first, size, idx, at, tail_length, budget: Integer;
+    from_context: Boolean;
+begin
+    Result := False;
+    SetLength(text_logp, Length(texts));
+    SetLength(char_logp, Length(texts));
+    if (model = nil) or (not model.char_lm_ready) or (Length(texts) = 0) or (Length(chars) = 0) or
+        (not Supports(model, IncCharLmQuery, query_model)) then
+        Exit;
+    for idx := 0 to High(texts) do
+        SetLength(char_logp[idx], Length(chars));
+    // Without a text the characters follow the context's last character.
+    from_context := (Length(texts) = 1) and (texts[0] = '');
+    head := context;
+    scored_texts := texts;
+    if from_context then
+    begin
+        if head = '' then
+            Exit;
+        tail_length := 1;
+        if (Length(head) >= 2) and (Ord(head[Length(head)]) >= $DC00) and
+            (Ord(head[Length(head)]) <= $DFFF) then
+            tail_length := 2;
+        tail := Copy(head, Length(head) - tail_length + 1, tail_length);
+        head := Copy(head, 1, Length(head) - tail_length);
+        scored_texts := [tail];
+    end
+    else
+        for idx := 0 to High(texts) do
+            if texts[idx] = '' then
+                Exit;
+    budget := 2 + nc_char_lm_code_point_count(head);
+    for idx := 0 to High(scored_texts) do
+        Inc(budget, nc_char_lm_code_point_count(scored_texts[idx]));
+    SetLength(next_texts, Length(scored_texts));
+    for idx := 0 to High(next_texts) do
+        next_texts[idx] := idx;
+    first := 0;
+    while first < Length(chars) do
+    begin
+        size := Min(c_char_lm_partial_query_chars, Length(chars) - first);
+        asked := Copy(chars, first, size);
+        SetLength(query_chars, size * Length(scored_texts));
+        for idx := 0 to High(scored_texts) do
+            for at := 0 to size - 1 do
+                query_chars[idx * size + at] := asked[at];
+        if (query_model.score_texts_query(head, scored_texts, Length(scored_texts), budget,
+            next_texts, query_chars, size, logp, query_logp) < Length(scored_texts)) or
+            (Length(query_logp) <> size * Length(scored_texts)) or
+            (Length(logp) < Length(scored_texts)) then
+            Exit;
+        for idx := 0 to High(scored_texts) do
+        begin
+            if from_context then
+                text_logp[idx] := 0.0
+            else
+                text_logp[idx] := logp[idx];
+            for at := 0 to size - 1 do
+                char_logp[idx][first + at] := query_logp[idx * size + at];
+        end;
+        Inc(first, size);
+    end;
+    Result := True;
+end;
+
+function nc_char_lm_extend_readings(const model: IncCharLm; const context: string;
+    const previous: TArray<TncCharLmReading>; const chars: TArray<string>;
+    const width: Integer; out readings: TArray<TncCharLmReading>): Boolean;
+var
+    texts: TArray<string>;
+    text_logp: TArray<Double>;
+    char_logp: TArray<TArray<Double>>;
+    plain: TArray<Single>;
+    found: TArray<TncCharLmReading>;
+    item: TncCharLmReading;
+    idx, at, place: Integer;
+    base: Double;
+begin
+    Result := False;
+    SetLength(readings, 0);
+    if (model = nil) or (not model.char_lm_ready) or (Length(chars) = 0) or (width < 1) then
+        Exit;
+    SetLength(found, 0);
+    if (Length(previous) = 0) and (context = '') then
+    begin
+        // The first syllable of a text: the characters themselves.
+        if (model.score_texts('', chars, Length(chars), 2 + Length(chars), plain) < Length(chars)) or
+            (Length(plain) < Length(chars)) then
+            Exit;
+        for at := 0 to High(chars) do
+            if plain[at] > c_char_lm_no_logp / 2 then
+            begin
+                item.text := chars[at];
+                item.logp := plain[at];
+                found := found + [item];
+            end;
+    end
+    else
+    begin
+        if Length(previous) = 0 then
+            texts := ['']
+        else
+        begin
+            SetLength(texts, Length(previous));
+            for idx := 0 to High(previous) do
+                texts[idx] := previous[idx].text;
+        end;
+        if not nc_char_lm_query_after(model, context, texts, chars, text_logp, char_logp) then
+            Exit;
+        for idx := 0 to High(texts) do
+        begin
+            base := 0.0;
+            if Length(previous) > 0 then
+                base := previous[idx].logp;
+            for at := 0 to High(chars) do
+                if char_logp[idx][at] > c_char_lm_no_logp / 2 then
+                begin
+                    item.text := texts[idx] + chars[at];
+                    item.logp := base + char_logp[idx][at];
+                    found := found + [item];
+                end;
+        end;
+    end;
+    // The width best, best first; equal ones keep their order.
+    for idx := 0 to High(found) do
+    begin
+        place := Length(readings);
+        while (place > 0) and (readings[place - 1].logp < found[idx].logp) do
+            Dec(place);
+        if place >= width then
+            Continue;
+        Insert(found[idx], readings, place);
+        if Length(readings) > width then
+            SetLength(readings, width);
+    end;
+    Result := Length(readings) > 0;
+end;
+
 function nc_char_lm_extend_continuation(const model: IncCharLm; const context,
-    text: string; const min_probability: Double): string;
+    text: string; const min_probability: Double; const saved_letters: Integer): string;
+const
+    // A hint is taken when it saves this many keys beyond the key that takes it.
+    c_worth_net = 2;
 var
     continuer: IncCharLmContinue;
     next_model: IncCharLmNext;
@@ -1044,11 +1375,35 @@ var
     logp, next_logp: TArray<Single>;
     next_texts: TArray<Integer>;
     current: string;
-    produced, idx: Integer;
+    produced, idx, saved, max_chars: Integer;
+    low, cost: Double;
+
+    // What the next character needs: while the hint is not worth taking it
+    // has nothing to lose; from there on a character more risks the keys
+    // the hint saves for the keys of one character.
+    function least: Double;
+    var
+        net: Double;
+    begin
+        Result := min_probability;
+        if (saved < 0) or (low < 0.0) then
+            Exit;
+        net := saved - 1;
+        if net < c_worth_net then
+            Result := low
+        else
+            Result := Max(low, net / (net + cost));
+    end;
 begin
     Result := '';
     if (model = nil) or (text = '') or (not model.char_lm_ready) then
         Exit;
+    saved := saved_letters;
+    low := nc_char_lm_tab_rule('ext_low', c_char_lm_tab_extend_low_probability);
+    cost := nc_char_lm_tab_rule('ext_cost', c_char_lm_tab_extend_cost);
+    if nc_long_ablated(la_tab_extend_by_gain) then
+        low := -1.0;
+    max_chars := c_char_lm_tab_extend_max_chars;
     // The most probable next character of a text the handle has scored needs
     // no run of its own (the memo keeps the row), and each character more runs
     // one token. The greedy continuation of the native interface runs the
@@ -1060,178 +1415,89 @@ begin
         SetLength(next_texts, 1);
         next_texts[0] := 0;
         current := text;
-        for idx := 1 to c_char_lm_tab_extend_max_chars do
+        for idx := 1 to max_chars do
         begin
             if (next_model.score_texts_next(context, [current], 1,
                 2 + nc_char_lm_code_point_count(context) + nc_char_lm_code_point_count(current),
                 next_texts, 1, logp, next_chars, next_logp) < 1) or (Length(next_chars) < 1) or
                 (Length(next_logp) < 1) or (next_chars[0] = '') or
-                (Exp(next_logp[0]) < min_probability) then
+                (Exp(next_logp[0]) < least) then
                 Break;
             Result := Result + next_chars[0];
             current := current + next_chars[0];
+            if saved >= 0 then
+                Inc(saved, nc_char_lm_syllable_letters(next_chars[0]));
         end;
         Exit;
     end;
     if not Supports(model, IncCharLmContinue, continuer) then
         Exit;
-    produced := continuer.continue_text(context, text, c_char_lm_tab_extend_max_chars,
-        chars, logp);
+    produced := continuer.continue_text(context, text, max_chars, chars, logp);
     for idx := 0 to Min(produced, Min(Length(chars), Length(logp))) - 1 do
     begin
-        if (chars[idx] = '') or (Exp(logp[idx]) < min_probability) then
+        if (chars[idx] = '') or (Exp(logp[idx]) < least) then
             Break;
         Result := Result + chars[idx];
+        if saved >= 0 then
+            Inc(saved, nc_char_lm_syllable_letters(chars[idx]));
     end;
+end;
+
+// The first count code points of text (all of it when it has fewer).
+function code_point_head(const text: string; const count: Integer): string;
+var
+    idx, taken: Integer;
+begin
+    idx := 1;
+    taken := 0;
+    while (idx <= Length(text)) and (taken < count) do
+    begin
+        if (Ord(text[idx]) >= $D800) and (Ord(text[idx]) <= $DBFF) and
+            (idx < Length(text)) and (Ord(text[idx + 1]) >= $DC00) and
+            (Ord(text[idx + 1]) <= $DFFF) then
+            Inc(idx);
+        Inc(idx);
+        Inc(taken);
+    end;
+    Result := Copy(text, 1, idx - 1);
 end;
 
 function nc_char_lm_choose_completion(const model: IncCharLm; const context: string;
     const candidates: TArray<TncCharLmCompletionCandidate>; const incumbent_index,
     typed_units: Integer; out best_index: Integer): Boolean;
 var
-    order: TArray<Integer>;
-    scored: TArray<Double>;
-    has_context, gap, pre_score, best_pre_score: Double;
-    idx, pool_cap, first_cap, head_cap, taken, best_cand: Integer;
-    selected: TArray<Boolean>;
-    more: TArray<Integer>;
+    own: TArray<Integer>;
+    text_at, pre_at, head_at, plain_at, plain_head_at, units_of: TArray<Integer>;
+    texts, plain_texts: TArray<string>;
+    logp, plain_logp: TArray<Single>;
+    at_text, at_plain: TDictionary<string, Integer>;
+    features: array[0..c_char_lm_completion_features - 1] of Double;
+    has_context, l, pre, head, plain, head_plain, score, best_score: Double;
+    count, at, k, units, candidate, tier, best_tier: Integer;
+    text: string;
+    found: Boolean;
 
-    // One LM call for the listed candidates, appended to those scored so far.
-    function score_more(const indices: TArray<Integer>): Boolean;
-    var
-        texts: TArray<string>;
-        logp: TArray<Single>;
-        at: Integer;
+    // The index of value in list (appended when new); -1 for an empty text.
+    function add(const dict: TDictionary<string, Integer>; var list: TArray<string>;
+        const value: string): Integer;
     begin
-        Result := False;
-        SetLength(texts, Length(indices));
-        for at := 0 to High(indices) do
+        if value = '' then
+            Exit(-1);
+        if not dict.TryGetValue(value, Result) then
         begin
-            texts[at] := candidates[indices[at]].text;
-            if texts[at] = '' then
-                Exit;
+            Result := Length(list);
+            list := list + [value];
+            dict.Add(value, Result);
         end;
-        if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
-            Exit;
-        for at := 0 to High(indices) do
-        begin
-            order := order + [indices[at]];
-            scored := scored + [logp[at]];
-        end;
-        Result := True;
     end;
 
-    // The ranker over everything scored so far. gap is the lead of the best
-    // score over the next one, the user's records aside.
-    procedure choose(out gap: Double);
-    var
-        features: array[0..c_one_key_gbdt_feature_count - 1] of Double;
-        per_char: TArray<Double>;
-        units_of: TArray<Integer>;
-        at, other, units, candidate, lm_rank: Integer;
-        is_incumbent, lm_max, per_char_max, score, best_score, top, next: Double;
-        shorter_max, longer_max, tail_cond_lp, best_ext_lp: Double;
-        found, has_shorter, has_longer: Boolean;
+    // The score of a text by its index; an empty text scores 0.
+    function score_at(const values: TArray<Single>; const index: Integer): Double;
     begin
-        SetLength(per_char, Length(order));
-        SetLength(units_of, Length(order));
-        lm_max := -MaxDouble;
-        per_char_max := -MaxDouble;
-        for at := 0 to High(order) do
-        begin
-            units_of[at] := Max(1, nc_char_lm_code_point_count(candidates[order[at]].text));
-            per_char[at] := scored[at] / units_of[at];
-            lm_max := Max(lm_max, scored[at]);
-            per_char_max := Max(per_char_max, per_char[at]);
-        end;
-        best_index := incumbent_index;
-        best_score := 0.0;
-        found := False;
-        top := -MaxDouble;
-        next := -MaxDouble;
-        for at := 0 to High(order) do
-        begin
-            candidate := order[at];
-            units := units_of[at];
-            is_incumbent := Ord(candidate = incumbent_index);
-            // Rank by LM within the group, earlier entries first on ties, and
-            // conditional log-probabilities along any shorter prefix or longer
-            // extension present in the scored group.
-            lm_rank := 0;
-            has_shorter := False;
-            shorter_max := -MaxDouble;
-            has_longer := False;
-            longer_max := -MaxDouble;
-            for other := 0 to High(order) do
-            begin
-                if (scored[other] > scored[at]) or ((scored[other] = scored[at]) and (other < at)) then
-                    Inc(lm_rank);
-                if (units_of[other] < units) and
-                    candidates[candidate].text.StartsWith(candidates[order[other]].text, False) then
-                begin
-                    if (not has_shorter) or (scored[other] > shorter_max) then
-                        shorter_max := scored[other];
-                    has_shorter := True;
-                end
-                else if (units_of[other] > units) and
-                    candidates[order[other]].text.StartsWith(candidates[candidate].text, False) then
-                begin
-                    if (not has_longer) or (scored[other] - scored[at] > longer_max) then
-                        longer_max := scored[other] - scored[at];
-                    has_longer := True;
-                end;
-            end;
-            tail_cond_lp := 0.0;
-            if has_shorter then
-                tail_cond_lp := scored[at] - shorter_max;
-            best_ext_lp := c_char_lm_completion_no_extension_logp;
-            if has_longer then
-                best_ext_lp := longer_max;
-            features[0] := scored[at];
-            features[1] := per_char[at];
-            features[2] := Ln(candidates[candidate].pool_rank);
-            features[3] := is_incumbent;
-            features[4] := Ln(1 + Max(0, candidates[candidate].weight));
-            features[5] := Ln(1 + Max(0, candidates[candidate].popularity_prior));
-            features[6] := candidates[candidate].corpus_score / 1000.0;
-            features[7] := units;
-            features[8] := units - typed_units;
-            features[9] := candidates[candidate].engine_lm_score / 1000.0;
-            features[10] := Ord(candidates[candidate].prefix_anchored);
-            features[11] := Ln(1 + Max(0, candidates[candidate].source_count));
-            features[12] := scored[at] * has_context;
-            features[13] := is_incumbent * (1.0 - has_context);
-            features[14] := scored[at] - lm_max;
-            features[15] := per_char[at] - per_char_max;
-            features[16] := lm_rank;
-            features[17] := has_context;
-            features[18] := Length(order);
-            features[19] := typed_units;
-            features[20] := tail_cond_lp;
-            features[21] := best_ext_lp;
-            score := nc_one_key_gbdt_score(features);
-            if score > top then
-            begin
-                next := top;
-                top := score;
-            end
-            else if score > next then
-                next := score;
-            if (candidate <> incumbent_index) and (incumbent_index >= 0) and
-                (incumbent_index < Length(candidates)) and
-                not nc_char_lm_completion_may_replace(candidates[candidate],
-                candidates[incumbent_index]) then
-                Continue;
-            if (not found) or (score > best_score) then
-            begin
-                found := True;
-                best_index := candidate;
-                best_score := score;
-            end;
-        end;
-        gap := MaxDouble;
-        if Length(order) > 1 then
-            gap := top - next;
+        if index < 0 then
+            Result := 0.0
+        else
+            Result := values[index];
     end;
 
 begin
@@ -1240,81 +1506,216 @@ begin
     if (model = nil) or (Length(candidates) < 2) or (not model.char_lm_ready) then
         Exit;
     has_context := Ord(Trim(context) <> '');
-    // First the leading pool entries, the incumbent, and the entries of the
-    // rest that the look without the LM rates best, the earlier one on a tie.
-    pool_cap := Min(c_char_lm_completion_limit, Length(candidates));
-    first_cap := Min(c_char_lm_completion_first, pool_cap);
-    head_cap := Min(c_char_lm_completion_head, first_cap);
-    SetLength(selected, Length(candidates));
-    for idx := 0 to head_cap - 1 do
-        selected[idx] := True;
-    taken := head_cap;
-    if (incumbent_index >= head_cap) and (incumbent_index < Length(candidates)) then
+    own := nc_char_lm_completion_own_order(candidates, incumbent_index);
+    count := Min(c_char_lm_completion_limit, Length(own));
+    // The tier precedes the score unconditionally. Filter *after* the
+    // original cut, without filling vacancies or changing the tie order.
+    // Training traces still need the features of every entry.
+    if (count > 0) and not Assigned(nc_char_lm_completion_trace) then
     begin
-        selected[incumbent_index] := True;
-        if incumbent_index < pool_cap then
-            Inc(taken);
-    end;
-    while taken < first_cap do
-    begin
-        best_cand := -1;
-        best_pre_score := -MaxDouble;
-        for idx := head_cap to pool_cap - 1 do
+        best_tier := MaxInt;
+        k := 0;
+        for at := 0 to count - 1 do
         begin
-            if selected[idx] then
-                Continue;
-            pre_score := (candidates[idx].engine_lm_score /
-                Max(1, nc_char_lm_code_point_count(candidates[idx].text))) +
-                c_char_lm_completion_pick_popularity * Max(0, candidates[idx].popularity_prior) +
-                c_char_lm_completion_pick_corpus * Max(0, candidates[idx].corpus_score) +
-                c_char_lm_completion_pick_anchored * Ord(candidates[idx].prefix_anchored) -
-                c_char_lm_completion_pick_rank * Ln(Max(1, candidates[idx].pool_rank));
-            if (best_cand < 0) or (pre_score > best_pre_score) then
+            candidate := own[at];
+            if candidates[candidate].text = '' then
+                Exit;
+            tier := nc_char_lm_completion_tier(candidates[candidate]);
+            if tier < best_tier then
             begin
-                best_cand := idx;
-                best_pre_score := pre_score;
+                best_tier := tier;
+                k := 0;
+            end;
+            if tier = best_tier then
+            begin
+                own[k] := candidate;
+                Inc(k);
             end;
         end;
-        if best_cand < 0 then
-            Break;
-        selected[best_cand] := True;
-        Inc(taken);
+        count := k;
+        if count = 1 then
+        begin
+            best_index := own[0];
+            Exit(True);
+        end;
     end;
-    SetLength(more, 0);
-    for idx := 0 to High(candidates) do
-        if selected[idx] then
-            more := more + [idx];
-    if not score_more(more) then
-        Exit;
-    choose(gap);
-    Result := True;
-    // A clear lead ends it there. Otherwise the rest of the pool and the
-    // rerank-only extras are scored, and the choice is made again over all.
-    if gap >= c_char_lm_completion_wide_gap then
-        Exit;
-    SetLength(more, 0);
-    for idx := 0 to pool_cap - 1 do
-        if not selected[idx] then
-            more := more + [idx];
-    if (Length(more) = 0) or not score_more(more) then
-        Exit;
-    choose(gap);
+    SetLength(text_at, count);
+    SetLength(pre_at, count);
+    SetLength(head_at, count);
+    SetLength(plain_at, count);
+    SetLength(plain_head_at, count);
+    SetLength(units_of, count);
+    at_text := TDictionary<string, Integer>.Create;
+    at_plain := TDictionary<string, Integer>.Create;
+    try
+        // The entries, then their prefixes: the prefixes' tokens are the
+        // entries' own, so the call runs no more of them.
+        for at := 0 to count - 1 do
+        begin
+            text := candidates[own[at]].text;
+            if text = '' then
+                Exit;
+            units_of[at] := Max(1, nc_char_lm_code_point_count(text));
+            text_at[at] := add(at_text, texts, text);
+        end;
+        for at := 0 to count - 1 do
+        begin
+            text := candidates[own[at]].text;
+            pre_at[at] := add(at_text, texts, code_point_head(text, units_of[at] - 1));
+            head_at[at] := add(at_text, texts, code_point_head(text, typed_units));
+        end;
+        if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
+            Exit;
+        // Without the context: the entries and their typed parts, for the gain
+        // the context gives them.
+        if has_context > 0 then
+        begin
+            for at := 0 to count - 1 do
+            begin
+                text := candidates[own[at]].text;
+                plain_at[at] := add(at_plain, plain_texts, text);
+                plain_head_at[at] := add(at_plain, plain_texts, code_point_head(text, typed_units));
+            end;
+            if model.score_texts('', plain_texts, Length(plain_texts), 0, plain_logp) <>
+                Length(plain_texts) then
+                Exit;
+        end;
+        found := False;
+        best_score := 0.0;
+        best_tier := 0;
+        for at := 0 to count - 1 do
+        begin
+            candidate := own[at];
+            units := units_of[at];
+            l := score_at(logp, text_at[at]);
+            pre := score_at(logp, pre_at[at]);
+            head := score_at(logp, head_at[at]);
+            plain := l;
+            head_plain := head;
+            if has_context > 0 then
+            begin
+                plain := score_at(plain_logp, plain_at[at]);
+                head_plain := score_at(plain_logp, plain_head_at[at]);
+            end;
+            features[0] := l;
+            features[1] := l / units;
+            features[2] := l - head;
+            features[3] := candidates[candidate].word_frequency / 100.0;
+            features[4] := Ln(1 + Max(0, candidates[candidate].weight));
+            features[5] := Ln(1 + Max(0, candidates[candidate].popularity_prior));
+            features[6] := candidates[candidate].corpus_score / 1000.0;
+            features[7] := units;
+            features[8] := units - typed_units;
+            features[9] := candidates[candidate].engine_lm_score / 1000.0;
+            features[10] := Ord(candidates[candidate].prefix_anchored);
+            features[11] := Ln(1 + Max(0, candidates[candidate].source_count));
+            features[12] := l * has_context;
+            features[13] := candidates[candidate].conversation_frequency / 100.0;
+            features[14] := 0.0;
+            features[15] := (l - plain) * has_context;
+            features[16] := (l - plain) / units * has_context;
+            features[17] := has_context;
+            features[18] := (head - head_plain) * has_context;
+            features[19] := typed_units;
+            features[20] := l - pre;
+            features[21] := 0.0;
+            features[22] := head;
+            if units > typed_units then
+                features[23] := (l - head) / (units - typed_units)
+            else
+                features[23] := 0.0;
+            features[24] := plain;
+            features[25] := plain - head_plain;
+            score := nc_one_key_gbdt_score(features);
+            tier := nc_char_lm_completion_tier(candidates[candidate]);
+            if Assigned(nc_char_lm_completion_trace) then
+            begin
+                text := candidates[candidate].text + #9 + IntToStr(tier) + #9 +
+                    FloatToStr(score, DefaultFormatSettings);
+                for k := 0 to High(features) do
+                    text := text + #9 + FloatToStr(features[k], DefaultFormatSettings);
+                nc_char_lm_completion_trace(text);
+            end;
+            if (not found) or (tier < best_tier) or ((tier = best_tier) and (score > best_score)) then
+            begin
+                found := True;
+                best_index := candidate;
+                best_score := score;
+                best_tier := tier;
+            end;
+        end;
+        Result := found;
+    finally
+        at_text.Free;
+        at_plain.Free;
+    end;
 end;
 
-function nc_char_lm_completion_may_replace(const challenger,
-    incumbent: TncCharLmCompletionCandidate): Boolean;
+function nc_char_lm_completion_pre_score(const candidate: TncCharLmCompletionCandidate): Double;
 begin
-    Result := (challenger.feedback_count >= incumbent.feedback_count) and
-        (challenger.feedback_reject_count <= incumbent.feedback_reject_count) and
-        (challenger.prefix_anchored or (challenger.popularity_prior > 0) or
-        not incumbent.prefix_anchored or (incumbent.popularity_prior <= 0) or
-        (challenger.feedback_count > incumbent.feedback_count)) and
-        not ((challenger.vertical_layer_kind = 3) and (challenger.popularity_prior < 300) and
-        (challenger.feedback_count < 2) and (incumbent.vertical_layer_kind = 0) and
-        (incumbent.popularity_prior >= challenger.popularity_prior) and
-        (incumbent.corpus_score >= challenger.corpus_score)) and
-        (not challenger.misreads_typed_keys or incumbent.misreads_typed_keys or
-        (challenger.feedback_count > incumbent.feedback_count));
+    Result := (candidate.engine_lm_score / Max(1, nc_char_lm_code_point_count(candidate.text))) +
+        c_char_lm_completion_pick_popularity * Max(0, candidate.popularity_prior) +
+        c_char_lm_completion_pick_corpus * Max(0, candidate.corpus_score) +
+        c_char_lm_completion_pick_anchored * Ord(candidate.prefix_anchored);
+end;
+
+function nc_char_lm_completion_own_order(const candidates: TArray<TncCharLmCompletionCandidate>;
+    const incumbent_index: Integer): TArray<Integer>;
+var
+    looks: TArray<Double>;
+    idx, at, count, first: Integer;
+
+    // a goes before b: not a tail entry before a tail entry, then the better
+    // look, then the text.
+    function before(const a, b: Integer): Boolean;
+    begin
+        if candidates[a].tail <> candidates[b].tail then
+            Exit(candidates[b].tail);
+        if looks[a] <> looks[b] then
+            Exit(looks[a] > looks[b]);
+        Result := compare_ordinal(candidates[a].text, candidates[b].text) < 0;
+    end;
+
+begin
+    SetLength(Result, Length(candidates));
+    SetLength(looks, Length(candidates));
+    count := 0;
+    if (incumbent_index >= 0) and (incumbent_index < Length(candidates)) then
+    begin
+        Result[0] := incumbent_index;
+        count := 1;
+    end;
+    first := count;
+    for idx := 0 to High(candidates) do
+        looks[idx] := nc_char_lm_completion_pre_score(candidates[idx]);
+    for idx := 0 to High(candidates) do
+    begin
+        if idx = incumbent_index then
+            Continue;
+        at := count;
+        while (at > first) and before(idx, Result[at - 1]) do
+        begin
+            Result[at] := Result[at - 1];
+            Dec(at);
+        end;
+        Result[at] := idx;
+        Inc(count);
+    end;
+    SetLength(Result, count);
+end;
+
+function nc_char_lm_completion_tier(const candidate: TncCharLmCompletionCandidate): Integer;
+begin
+    if candidate.feedback_count > candidate.feedback_reject_count then
+        Result := 0
+    else if candidate.feedback_reject_count > candidate.feedback_count then
+        Result := 4
+    else if candidate.misreads_typed_keys then
+        Result := 3
+    else if (not candidate.prefix_anchored) and (candidate.popularity_prior <= 0) then
+        Result := 2
+    else
+        Result := 1;
 end;
 
 function nc_char_lm_choose_short_top(const model: IncCharLm; const context: string;
@@ -1383,10 +1784,16 @@ var
     slots: array of array[0..2] of Integer;
     slot_of: TDictionary<string, Integer>;
     logp: TArray<Single>;
-    sorted_texts: TArray<string>;
     plain, plain1, plain2, log_weight, log_display: TArray<Double>;
     prefix: string;
     plain_lead: Double;
+    // The choice with the context by the average of the context tree and the
+    // detail tree over every word (the call made for every group).
+    use_joint: Boolean;
+    skip: Boolean;
+    both: IncCharLmPlainAndContext;
+    have_plain, have_context: Boolean;
+    context_logp: TArray<Single>;
 
     // The ranker over the group: from the scores after the context in logp
     // (with_context), or from the context-free scores alone, as for input
@@ -1398,10 +1805,10 @@ var
         features: array[0..c_short_gbdt_feature_count - 1] of Double;
         detail: array[0..c_short_context_detail_feature_count - 1] of Double;
         own_chars, first_chars: TArray<string>;
-        at, against, units, shared, lp_rank, weight_rank, context_units, frequency_max: Integer;
+        at, against, units, shared, lp_rank, context_units: Integer;
         lp_max, lp1_max, gain_max, score, best_score, next_score: Double;
         first_gain_max, two_gain_max, tail_gain_max, joint_score, joint_best: Double;
-        detail_best: Integer;
+        detail_best, incumbent_second: Integer;
         line: string;
     begin
         SetLength(lp, count);
@@ -1415,10 +1822,8 @@ var
         first_gain_max := -MaxDouble;
         two_gain_max := -MaxDouble;
         tail_gain_max := -MaxDouble;
-        frequency_max := 0;
         for at := 0 to count - 1 do
         begin
-            frequency_max := Max(frequency_max, candidates[at].word_frequency);
             if with_context then
             begin
                 lp[at] := logp[slots[at][0]];
@@ -1443,7 +1848,7 @@ var
         if with_context then
             context_units := nc_char_lm_code_point_count(context);
         first_chars := code_points(candidates[0].text);
-        Result := 0;
+        Result := -1;
         best_score := 0.0;
         next_score := -MaxDouble;
         for at := 0 to count - 1 do
@@ -1454,17 +1859,11 @@ var
             while (shared < Length(own_chars)) and (shared < Length(first_chars)) and
                 (own_chars[shared] = first_chars[shared]) do
                 Inc(shared);
-            // Standing in the group by log P and by dictionary weight, earlier first on ties.
+            // Standing in the group by log P, earlier first on ties.
             lp_rank := 0;
-            weight_rank := 0;
             for against := 0 to count - 1 do
-            begin
                 if (lp[against] > lp[at]) or ((lp[against] = lp[at]) and (against < at)) then
                     Inc(lp_rank);
-                if (log_weight[against] > log_weight[at]) or
-                    ((log_weight[against] = log_weight[at]) and (against < at)) then
-                    Inc(weight_rank);
-            end;
             features[0] := lp[at];
             features[1] := lp[at] / units;
             features[2] := lp[at] - lp_max;
@@ -1486,7 +1885,12 @@ var
             features[18] := lp1[at] - lp1_max;
             features[19] := Min(context_units, 32);
             features[20] := shared;
-            features[21] := weight_rank;
+            // The dictionary's character n-gram score, the evidence of the
+            // promotion table's residual, which the runtime no longer asks
+            // (section 29); its own and against the page's first word's, as
+            // every feature the trees read: a word that does not win changes
+            // no other word's features.
+            features[21] := candidates[at].char_ngram;
             features[22] := plain[at];
             features[23] := lp[at] - plain[at];
             features[24] := lp[at] - plain[at] - gain_max;
@@ -1495,7 +1899,7 @@ var
             // without it, the choice took words of the novel (视线 above 实现).
             features[25] := candidates[at].word_frequency;
             features[26] := candidates[at].word_frequency - candidates[0].word_frequency;
-            features[27] := candidates[at].word_frequency - frequency_max;
+            features[27] := candidates[at].char_ngram - candidates[0].char_ngram;
             // A view without a context is scored by the tree of both kinds,
             // one with a context by the tree fit on such choices alone: fit
             // on both, a tree chose worse after a context.
@@ -1524,11 +1928,10 @@ var
                     line := line + #9 + FloatToStr(detail[against], DefaultFormatSettings);
                 nc_char_lm_short_trace(line + #9 + FloatToStr(score, DefaultFormatSettings));
             end;
-            if at = 0 then
-                best_score := score
-            else if score > best_score then
+            if (Result < 0) or (score > best_score) then
             begin
-                next_score := best_score;
+                if Result >= 0 then
+                    next_score := best_score;
                 best_score := score;
                 Result := at;
             end
@@ -1538,20 +1941,25 @@ var
         lead := best_score - next_score;
         if with_context then
         begin
-            // Keep the established choice unless the paired evidence gives
-            // the joint ranker a clear lead. No extra neural inference.
-            detail_best := 0;
-            joint_best := 0.5 * (original_scores[0] + detail_scores[0]);
-            for at := 1 to count - 1 do
+            // The average of the context tree and the detail tree decides
+            // (2026-12-12): no switch, whose margin was measured against the
+            // context tree's own choice, so that a word that does not win
+            // moves no other word's standing. Else (ablated) keep
+            // the established choice unless the paired evidence gives the
+            // joint ranker a clear lead. No extra neural inference.
+            detail_best := -1;
+            joint_best := -MaxDouble;
+            for at := 0 to count - 1 do
             begin
                 joint_score := 0.5 * (original_scores[at] + detail_scores[at]);
-                if joint_score > joint_best then
+                if (detail_best < 0) or (joint_score > joint_best) then
                 begin
                     joint_best := joint_score;
                     detail_best := at;
                 end;
             end;
-            if joint_best - 0.5 * (original_scores[Result] + detail_scores[Result]) >= 0.25 then
+            if use_joint or
+                (joint_best - 0.5 * (original_scores[Result] + detail_scores[Result]) >= 0.25) then
             begin
                 Result := detail_best;
                 for at := 0 to count - 1 do
@@ -1559,7 +1967,7 @@ var
             end;
         end;
         second_index := -1;
-        if (Result = 0) or (count < 3) then
+        if count < 3 then
             Exit;
         for at := 0 to count - 1 do
             if candidates[at].user then
@@ -1568,8 +1976,13 @@ var
             if (at <> Result) and ((second_index < 0) or
                 (original_scores[at] > original_scores[second_index])) then
                 second_index := at;
+        // Promoting another winner leaves the old leader in slot two.
+        // If the leader stays, the incumbent of that slot is entry one.
+        incumbent_second := 0;
+        if Result = 0 then
+            incumbent_second := 1;
         if (second_index <= 0) or
-            (original_scores[second_index] - original_scores[0] < c_second_slot_lead) then
+            (original_scores[second_index] - original_scores[incumbent_second] < c_second_slot_lead) then
             second_index := -1;
     end;
 
@@ -1605,29 +2018,34 @@ begin
     finally
         slot_of.Free;
     end;
-    // Canonical request order lets the host reuse the group's cached plain
-    // scores regardless of the order its candidates appear on the page.
-    sorted_texts := Copy(texts);
-    sort_ordinal(sorted_texts);
-    if model.score_texts('', sorted_texts, Length(sorted_texts), 0, logp) <>
-        Length(sorted_texts) then
+    // A trace observes the same decision as typing, including the runner-up.
+    use_joint := (context <> '') and not nc_long_ablated(la_short_context_always);
+    // The context-free scores: known already, or computed in the run that
+    // scores the texts after the context as well, where the model can (one
+    // graph run instead of two, the same scores; 2026-12-17).
+    have_plain := False;
+    have_context := False;
+    if use_joint and Supports(model, IncCharLmPlainAndContext, both) then
+    begin
+        if both.cached_plain_scores(texts, logp) and (Length(logp) = Length(texts)) then
+            have_plain := True
+        else if both.score_texts_plain_and_context(context, texts, logp, context_logp) and
+            (Length(logp) = Length(texts)) and (Length(context_logp) = Length(texts)) then
+        begin
+            have_plain := True;
+            have_context := True;
+        end;
+    end;
+    if not have_plain and (model.score_texts('', texts, Length(texts), 0, logp) <> Length(texts)) then
         Exit;
     SetLength(plain, count);
     SetLength(plain1, count);
     SetLength(plain2, count);
     for idx := 0 to count - 1 do
     begin
-        for part := 0 to 2 do
-        begin
-            other := 0;
-            while sorted_texts[other] <> texts[slots[idx][part]] do Inc(other);
-            case part of
-                0: plain[idx] := logp[other];
-                1: plain1[idx] := logp[other];
-            else
-                plain2[idx] := logp[other];
-            end;
-        end;
+        plain[idx] := logp[slots[idx][0]];
+        plain1[idx] := logp[slots[idx][1]];
+        plain2[idx] := logp[slots[idx][2]];
     end;
     SetLength(log_weight, count);
     SetLength(log_display, count);
@@ -1638,17 +2056,44 @@ begin
             log_weight[idx] := Ln(1.0 + Max(0, candidates[idx].dict_weight));
         log_display[idx] := Ln(1.0 + Max(0, candidates[idx].display_score));
     end;
-    best_index := choose(False, plain_lead);
-    // A trace always takes the call with the context: it is what the ranker
-    // is fit on.
-    if (context = '') or ((plain_lead >= c_char_lm_short_plain_lead) and
-        not Assigned(nc_char_lm_short_trace)) then
+    if not use_joint then
+        best_index := choose(False, plain_lead);
+    // With a context the call is made for every group, and the average of the
+    // context tree and the detail tree chooses among all of its words
+    // (2026-12-12). Every feature the trees read is a word's own or against
+    // the page's first word, so a word that does not win moves no other
+    // word's standing. Until 2026-12-10 the context-free view decided at a
+    // lead of c_char_lm_short_plain_lead over the next word and saved the
+    // call: a word added below the others that came within that lead sent the
+    // choice to the call, where a third word could win, even if the new
+    // candidate itself was never selected. From 2026-12-10
+    // the call was made among the words within that lead of the view's best
+    // alone; that kept the context from choosing a word further behind, and
+    // the official short set lost 28 of its first two with a context.
+    // Retain the full choice set whenever the scoring call is needed.
+    if context = '' then
         Exit(True);
+    if not use_joint and (plain_lead >= c_char_lm_short_plain_lead) then
+        Exit(True);
+    // The page's first word without the call where the context-free view
+    // leads with it by c_char_lm_short_skip_lead. A trace still makes the
+    // call, so that it holds every group, and keeps the same choice.
+    skip := use_joint and not nc_long_ablated(la_short_context_skip) and
+        (choose(False, plain_lead) = 0) and (plain_lead >= c_char_lm_short_skip_lead);
     best_index := 0;
     second_index := -1;
-    if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
+    if skip and not Assigned(nc_char_lm_short_trace) then
+        Exit(True);
+    if have_context then
+        logp := context_logp
+    else if model.score_texts(context, texts, Length(texts), 0, logp) <> Length(texts) then
         Exit;
     best_index := choose(True, plain_lead);
+    if skip then
+    begin
+        best_index := 0;
+        second_index := -1;
+    end;
     Result := True;
 end;
 
@@ -1734,7 +2179,7 @@ begin
     for idx := 0 to High(order) do
         texts[idx] := complete[order[idx]].text;
     scored := model.score_texts(context, texts, c_char_lm_long_min_count,
-        c_char_lm_long_max_nodes, logp);
+        c_char_lm_long_max_nodes + nc_char_lm_code_point_count(context), logp);
     if (scored < c_char_lm_long_min_count) or (scored > Length(order)) or
         (Length(logp) < scored) then
         Exit;

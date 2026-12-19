@@ -201,7 +201,12 @@ for binary in "$libexec_path/cassotis-engine" \
 done
 install -m 0644 "$icon" "$(stage_path "$icon_path/cassotis-ime.png")"
 install -m 0644 "$dictionary_path" "$(stage_path "$data_path/dict_sc.db")"
-install -m 0644 "$cassotis_root/data/wubi86_table.txt" "$(stage_path "$data_path/wubi86_table.txt")"
+for table in wubi86_table.txt emoji_sc.txt emoji_tc.txt shape_input_sc.txt shape_input_tc.txt; do
+    install -m 0644 "$cassotis_root/data/$table" "$(stage_path "$data_path/$table")"
+done
+for notice in emoji/NOTICE.txt emoji/UNICODE-LICENSE.txt shape_input/NOTICE.txt shape_input/CHAIZI-LICENSE.txt; do
+    install -D -m 0644 "$cassotis_root/third_party/$notice" "$(stage_path "$doc_path/third-party/$notice")"
+done
 install -D -m 0644 "$cassotis_root/third_party/wubi_haifeng/LICENSE" \
     "$(stage_path "$doc_path/third-party/wubi_haifeng/LICENSE")"
 if [[ -n "$traditional_dictionary_path" ]]; then

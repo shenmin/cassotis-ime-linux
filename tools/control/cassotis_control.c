@@ -104,6 +104,8 @@ static void print_state(const CassotisEngineState *state)
     g_print("wubi_mixed=%u\n", (guint)state->wubi_mixed);
     g_print("wubi_context_order=%u\n", (guint)state->wubi_context_order);
     g_print("tab_memory=%u\n", (guint)state->tab_memory);
+    g_print("emoji_candidates=%u\n", (guint)state->emoji_candidates);
+    g_print("shuangpin_full_pinyin=%u\n", (guint)state->shuangpin_full_pinyin);
 }
 
 static void print_usage(const gchar *program_name)
@@ -190,7 +192,7 @@ int main(int argc, char **argv)
             print_state(&state);
     } else if ((g_strcmp0(argv[1], "set-state") == 0 || preferences) &&
                (argc == 9 || argc == 21 || argc == 23 || argc == 24 ||
-                argc == 25 || argc == 27 || argc == 28 || argc == 29 || argc == 30 || argc == 32 || argc == 33)) {
+                argc == 25 || argc == 27 || argc == 28 || argc == 29 || argc == 30 || argc == 32 || argc == 33 || argc == 35)) {
         cassotis_engine_state_init_defaults(&state);
         if (!cassotis_client_get_state(&client, &state, &error))
             goto done;
@@ -337,13 +339,22 @@ int main(int argc, char **argv)
             state.wubi_mixed = mixed;
             state.wubi_context_order = ordered;
         }
-        if (argc == 33) {
+        if (argc >= 33) {
             guint32 enabled;
             if (!parse_uint(argv[32], 1, &enabled)) {
                 g_set_error_literal(&error, cassotis_client_error_quark(), 1, "invalid Tab memory setting");
                 goto done;
             }
             state.tab_memory = enabled != 0;
+        }
+        if (argc == 35) {
+            guint32 emoji, full;
+            if (!parse_uint(argv[33], 1, &emoji) || !parse_uint(argv[34], 1, &full)) {
+                g_set_error_literal(&error, cassotis_client_error_quark(), 1, "invalid candidate display settings");
+                goto done;
+            }
+            state.emoji_candidates = emoji != 0;
+            state.shuangpin_full_pinyin = full != 0;
         }
         if (state.wubi_mixed) {
             state.pinyin_scheme = CASSOTIS_PINYIN_FULL;

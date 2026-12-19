@@ -442,7 +442,8 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
     int min_count, size_t max_nodes, float* out, Ort::RunOptions& options,
     const int* next_indices = nullptr, int next_count = 0, int top_k = 0,
     uint32_t* next_code_points = nullptr, float* next_logps = nullptr,
-    int query_count = 0, const uint32_t* query_code_points = nullptr, float* query_logps = nullptr) {
+    int query_count = 0, const uint32_t* query_code_points = nullptr, float* query_logps = nullptr,
+    int plain_count = 0) {
     std::vector<std::vector<int64_t>> encoded;
     size_t longest = 0;
     for (int i = 0; i < count; ++i) {
@@ -493,14 +494,16 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
         };
 
         // The root chain is BOS, then the context; the trie hangs below its last token.
-        int32_t root = step(-1, kCharLmBos);
+        const int32_t bos = step(-1, kCharLmBos);
+        int32_t root = bos;
         for (int64_t token : context_ids) root = step(root, token);
         std::vector<std::vector<int32_t>> paths;
         size_t trie_nodes = 0;
         for (int i = 0; i < count; ++i) {
             // Nodes this text would add to the call's trie; a text that does not fit ends the batch.
             size_t added = 0;
-            int32_t node = root;
+            const int32_t start = i < plain_count ? bos : root;
+            int32_t node = start;
             const auto& text = encoded[static_cast<size_t>(i)];
             for (size_t t = 0; t < text.size(); ++t) {
                 const int32_t next = find(node, text[t]);
@@ -515,7 +518,7 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
                 if (i < min_count) return -1;
                 break;
             }
-            node = root;
+            node = start;
             paths.emplace_back();
             for (int64_t token : text) {
                 node = step(node, token);
@@ -543,9 +546,17 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
         // A kept token is run again where the call needs its distribution,
         // unless the memo keeps that distribution.
         std::vector<uint8_t> again(static_cast<size_t>(kept), 0);
+        // A leaf's own probability comes from its parent. Run its row only
+        // for a next-character request, or if another text extends the leaf.
+        // The full trie above still determines the budget and the paths.
+        std::vector<uint8_t> run_fresh(fresh.size(), 0);
         std::vector<const float*> kept_row(static_cast<size_t>(kept), nullptr);
         auto need = [&](int32_t node) {
-            if (node < 0 || node >= kept || again[static_cast<size_t>(node)] || kept_row[static_cast<size_t>(node)])
+            if (node >= kept) {
+                run_fresh[static_cast<size_t>(node - kept)] = 1;
+                return;
+            }
+            if (node < 0 || again[static_cast<size_t>(node)] || kept_row[static_cast<size_t>(node)])
                 return;
             kept_row[static_cast<size_t>(node)] = memo.RowOf(node);
             if (!kept_row[static_cast<size_t>(node)]) again[static_cast<size_t>(node)] = 1;
@@ -565,6 +576,7 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
             }
         const size_t first_fresh = row_nodes.size();
         for (size_t k = 0; k < fresh.size(); ++k) {
+            if (!run_fresh[k]) continue;
             row_of[static_cast<size_t>(kept) + k] = static_cast<int32_t>(row_nodes.size());
             row_nodes.push_back(kept + static_cast<int32_t>(k));
         }
@@ -588,7 +600,7 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
                     line[a < kept ? static_cast<size_t>(a)
                          : past_width + static_cast<size_t>(row_of[static_cast<size_t>(a)])] = 1;
             }
-            const bool want_keys = store && !fresh.empty();
+            const bool want_keys = store && rows > first_fresh;
             if (past_width > 0) {
                 auto past = memo.keys.Past();
                 outputs = CharLmRun(h, ids, positions, mask, static_cast<int64_t>(past_width), &past, want_keys,
@@ -640,25 +652,32 @@ int CharLmScore(CharLmHandle& h, const char16_t* context, const char16_t* const*
         // The memo keeps the distributions after the context and after the texts
         // whose next characters were asked, as this run computed them (a new node
         // only when it joins the memo, under the number it has there).
+        // Fresh rows are contiguous, but skipped leaves leave gaps in node ids.
+        auto memo_id = [&](int32_t node) {
+            return node < kept ? node :
+                kept + row_of[static_cast<size_t>(node)] - static_cast<int32_t>(first_fresh);
+        };
         auto keep_row = [&](int32_t node) {
             if (node >= 0 && row_of[static_cast<size_t>(node)] >= 0 && (node < kept || store))
-                memo.KeepRow(node, row_after(node), vocab);
+                memo.KeepRow(memo_id(node), row_after(node), vocab);
         };
+        if (plain_count > 0 && bos != root) keep_row(bos);
         keep_row(root);
         for (int j = 0; j < next_count; ++j) {
             const int i = next_indices[j];
             if (i >= 0 && i < static_cast<int>(paths.size()) && !paths[static_cast<size_t>(i)].empty())
                 keep_row(paths[static_cast<size_t>(i)].back());
         }
-        if (store && !fresh.empty()) {
+        if (store && rows > first_fresh) {
             // The new nodes join the memo; their keys and values wait in the outputs.
             try {
-                memo.waiting_row.resize(fresh.size());
-                for (size_t k = 0; k < fresh.size(); ++k) {
-                    memo.waiting_row[k] = first_fresh + k;
-                    memo.children.emplace(CharLmMemo::ChildKey(fresh[k].parent, fresh[k].token),
-                        kept + static_cast<int32_t>(k));
-                    memo.nodes.push_back(fresh[k]);
+                memo.waiting_row.resize(rows - first_fresh);
+                for (size_t r = first_fresh; r < rows; ++r) {
+                    auto node = node_at(row_nodes[r]);
+                    node.parent = memo_id(node.parent);
+                    memo.waiting_row[r - first_fresh] = r;
+                    memo.children.emplace(CharLmMemo::ChildKey(node.parent, node.token), memo_id(row_nodes[r]));
+                    memo.nodes.push_back(node);
                 }
                 memo.waiting_rows = rows;
                 outputs[0] = Ort::Value(nullptr);  // the distributions have been read
@@ -1101,6 +1120,36 @@ extern "C" CASSOTIS_EXPORT int nc_lm_score(void* handle, const char16_t* context
         const size_t node_limit = max_nodes > 0 ? static_cast<size_t>(max_nodes) : kCharLmMaxNodes;
         const int scored = CharLmScore(h, context ? context : u"", texts, count, min_count, node_limit, out_logp, options);
         return deadline.Expired() ? -1 : scored;
+    } catch (const std::exception& e) { SetUtf16Error(error, capacity, Utf8ToUtf16(e.what())); }
+    catch (...) { SetUtf16Error(error, capacity, u"character LM scoring failed"); }
+    return -1;
+}
+
+// The texts scored without and with the context in one run: out_logp gets
+// count values after BOS alone, then count values after BOS and the context,
+// the scores nc_lm_score gives with an empty context and with this one. Every
+// text is scored or none (-1, as when busy, invalid, too large or past the
+// deadline); the host then makes the two calls.
+extern "C" CASSOTIS_EXPORT int nc_lm_score_split(void* handle, const char16_t* context,
+    const char16_t* const* texts, int count, float* out_logp, int timeout_ms, char16_t* error,
+    int capacity) {
+    SetUtf16Error(error, capacity, u"");
+    try {
+        if (!handle || !texts || !out_logp || !context || !*context || count <= 0 ||
+            count > kCharLmMaxTexts / 2) return -1;
+        for (int i = 0; i < count; ++i)
+            if (!texts[i] || !*texts[i]) return -1;
+        std::vector<const char16_t*> both(texts, texts + count);
+        both.insert(both.end(), texts, texts + count);
+        auto& h = *static_cast<CharLmHandle*>(handle);
+        std::unique_lock<std::mutex> lock(h.mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return -1;
+        FloatingPointMaskGuard fp;
+        Ort::RunOptions options;
+        CharLmDeadline deadline(options, timeout_ms);
+        const int scored = CharLmScore(h, context, both.data(), 2 * count, 2 * count, kCharLmMaxNodes,
+            out_logp, options, nullptr, 0, 0, nullptr, nullptr, 0, nullptr, nullptr, count);
+        return scored == 2 * count ? count : -1;
     } catch (const std::exception& e) { SetUtf16Error(error, capacity, Utf8ToUtf16(e.what())); }
     catch (...) { SetUtf16Error(error, capacity, u"character LM scoring failed"); }
     return -1;

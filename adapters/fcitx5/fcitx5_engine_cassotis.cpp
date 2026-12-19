@@ -104,6 +104,8 @@ bool statesEqual(const CassotisEngineState &left,
            left.wubi_mixed == right.wubi_mixed &&
            left.wubi_context_order == right.wubi_context_order &&
            left.tab_memory == right.tab_memory &&
+           left.emoji_candidates == right.emoji_candidates &&
+           left.shuangpin_full_pinyin == right.shuangpin_full_pinyin &&
            left.fuzzy_pinyin_enabled == right.fuzzy_pinyin_enabled &&
            left.fuzzy_pinyin_rules == right.fuzzy_pinyin_rules &&
            left.full_width_mode == right.full_width_mode &&
@@ -309,6 +311,15 @@ public:
         return &settingsConfig_;
     }
 
+    std::string subModeLabelImpl(const fcitx::InputMethodEntry &,
+                                 fcitx::InputContext &) override {
+        return state_.input_mode == CASSOTIS_INPUT_ENGLISH ? "英" : "中";
+    }
+    std::string subModeIconImpl(const fcitx::InputMethodEntry &,
+                                fcitx::InputContext &) override {
+        return state_.input_mode == CASSOTIS_INPUT_ENGLISH ? "input-keyboard" : "cassotis-ime";
+    }
+
     CassotisClient *client() { return clientOwner_.get(); }
     auto *factory() { return &factory_; }
     guint64 allocateContextId() { return nextContextId_++; }
@@ -443,6 +454,11 @@ bool CassotisFcitxState::synchronizeContext() {
             return false;
         }
         contextActive_ = desiredActive_;
+        if (!contextActive_) {
+            hasSurrounding_ = false;
+            surroundingCursor_ = 0;
+            surroundingText_.clear();
+        }
     }
     return true;
 }
@@ -557,7 +573,10 @@ void CassotisFcitxState::renderResult(CassotisEngineResult *result) {
     }
     if (result->preedit_text && *result->preedit_text) {
         fcitx::Text preedit(result->preedit_text);
-        preedit.setCursor(static_cast<int>(strlen(result->preedit_text)));
+        const auto *cursor = result->preedit_caret < 0
+            ? result->preedit_text + strlen(result->preedit_text)
+            : g_utf8_offset_to_pointer(result->preedit_text, result->preedit_caret);
+        preedit.setCursor(static_cast<int>(cursor - result->preedit_text));
         if (inputContext_->capabilityFlags().test(
                 fcitx::CapabilityFlag::Preedit)) {
             panel.setClientPreedit(preedit);
@@ -598,7 +617,8 @@ void CassotisFcitxState::renderResult(CassotisEngineResult *result) {
         }
         for (guint32 index = 0; index < result->candidate_count; ++index) {
             const auto &candidate = result->candidates[index];
-            const bool showComment = !engine_->state_.wubi_mixed || candidate.has_wubi_hint;
+            const bool showComment = !engine_->state_.wubi_mixed || candidate.has_wubi_hint ||
+                                     candidate.has_quick_hint;
             std::string comment = showComment && candidate.comment ? candidate.comment : "";
             if (engine_->state_.debug_mode &&
                 candidate.has_dictionary_weight) {
@@ -990,16 +1010,16 @@ void CassotisFcitxEngine::keyEvent(const fcitx::InputMethodEntry &entry,
         modifiers |= CASSOTIS_MODIFIER_SUPER;
     }
     if (isRelease) {
-        if (normalizedKey.sym() != FcitxKey_Shift_L &&
-            normalizedKey.sym() != FcitxKey_Shift_R) {
+        const auto modifier = translateSpecialKey(normalizedKey.sym());
+        if (modifier != CASSOTIS_KEY_SHIFT && modifier != CASSOTIS_KEY_CONTROL) {
             return;
         }
-        handled = state->processKey(CASSOTIS_KEY_SHIFT, modifiers,
+        handled = state->processKey(modifier, modifiers,
                                     keyEvent.rawKey().code(), true, false, "");
         if (handled) {
             refreshState(inputContext);
         }
-        // Shift key-down is passed through, so its release must also reach the
+        // Modifier key-down is passed through, so its release must also reach the
         // application even when Cassotis handles the mode toggle internally.
         return;
     }
@@ -1010,6 +1030,10 @@ void CassotisFcitxEngine::keyEvent(const fcitx::InputMethodEntry &entry,
                            &state_.shortcuts.open_settings,
                            static_cast<guint32>(normalizedKey.sym()),
                            modifiers)) {
+        if (modifiers & (CASSOTIS_MODIFIER_SHIFT | CASSOTIS_MODIFIER_CONTROL)) {
+            state->processKey(CASSOTIS_KEY_NONE, 0, keyEvent.rawKey().code(),
+                              false, isRepeat, "");
+        }
         launchSettings();
         keyEvent.filterAndAccept();
         return;
@@ -1050,6 +1074,9 @@ void CassotisFcitxEngine::keyEvent(const fcitx::InputMethodEntry &entry,
                                   CASSOTIS_MODIFIER_ALT |
                                   CASSOTIS_MODIFIER_SUPER)) ==
                         CASSOTIS_MODIFIER_CONTROL;
+            } else if (modifiers & (CASSOTIS_MODIFIER_SHIFT | CASSOTIS_MODIFIER_CONTROL)) {
+                state->processKey(CASSOTIS_KEY_NONE, 0, keyEvent.rawKey().code(),
+                                  false, isRepeat, "");
             }
         }
     }

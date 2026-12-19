@@ -76,6 +76,9 @@ type
             const traditional_dictionary_path: string;
             const user_dictionary_path: string); overload;
         destructor Destroy; override;
+        {$ifdef NC_ENGINE_TEST_ACCESS}
+        property TestEngine: TncEngine read FEngine;
+        {$endif}
         function CreateContext(const context_id: QWord): Boolean; override;
         function DestroyContext(const context_id: QWord): Boolean; override;
         function ResetContext(const context_id: QWord;
@@ -112,6 +115,7 @@ uses
     SysUtils,
     nc_config,
     nc_custom_phrases,
+    nc_pinyin_input_diagnostics,
     nc_platform_compat,
     nc_shortcut;
 
@@ -258,6 +262,8 @@ begin
     config.wubi_mixed := state.wubi_mixed;
     config.wubi_context_order := state.wubi_context_order;
     config.tab_memory := state.tab_memory;
+    config.emoji_candidates := state.emoji_candidates;
+    config.shuangpin_full_pinyin := state.shuangpin_full_pinyin;
     nc_normalize_wubi_mixed_config(config);
     config.fuzzy_pinyin_enabled := state.fuzzy_pinyin_enabled;
     config.fuzzy_pinyin_rules := state.fuzzy_pinyin_rules;
@@ -289,6 +295,8 @@ begin
         (old_state.wubi_mixed <> new_state.wubi_mixed) or
         (old_state.wubi_context_order <> new_state.wubi_context_order) or
         (old_state.tab_memory <> new_state.tab_memory) or
+        (old_state.emoji_candidates <> new_state.emoji_candidates) or
+        (old_state.shuangpin_full_pinyin <> new_state.shuangpin_full_pinyin) or
         (old_state.fuzzy_pinyin_enabled <>
         new_state.fuzzy_pinyin_enabled) or
         (old_state.fuzzy_pinyin_rules <> new_state.fuzzy_pinyin_rules) or
@@ -349,6 +357,8 @@ begin
     next_state.wubi_mixed := engine_config.wubi_mixed;
     next_state.wubi_context_order := engine_config.wubi_context_order;
     next_state.tab_memory := engine_config.tab_memory;
+    next_state.emoji_candidates := engine_config.emoji_candidates;
+    next_state.shuangpin_full_pinyin := engine_config.shuangpin_full_pinyin;
     next_state.fuzzy_pinyin_enabled := engine_config.fuzzy_pinyin_enabled;
     next_state.fuzzy_pinyin_rules := engine_config.fuzzy_pinyin_rules;
     next_state.full_width_mode := engine_config.full_width_mode;
@@ -581,11 +591,26 @@ procedure TncEngineService.PopulateResult(const context: TncEngineContext;
     var engine_result: TncEngineResult);
 var
     code: string;
+    diagnostics: TncPinyinInputDiagnostics;
 begin
     if (context = nil) or (FEngine = nil) then
         Exit;
     SyncContext(context);
     engine_result.preedit_text := context.Composition;
+    engine_result.preedit_caret := FEngine.preedit_caret;
+    if FState.shuangpin_full_pinyin and (FState.pinyin_scheme <> pis_full_pinyin) and
+        (context.Composition <> '') then
+    begin
+        diagnostics := TncPinyinInputDiagnostics.Create;
+        try
+            diagnostics.prepare(context.Composition, FState.pinyin_scheme,
+                FEngine.quick_input_active, True, engine_result.preedit_text);
+            if engine_result.preedit_caret >= 0 then
+                engine_result.preedit_caret := diagnostics.display_caret(engine_result.preedit_caret);
+        finally
+            diagnostics.Free;
+        end;
+    end;
     engine_result.query_text := FEngine.get_last_lookup_key;
     engine_result.selection_kind := csk_digits;
     if FEngine.candidate_selection_keys = 'abcd' then
@@ -744,8 +769,9 @@ begin
         Result := ActivateContext(context)
     else
     begin
-        context.ClearModifierShortcut;
-        context.ClearComposition;
+        // IBus may reuse an engine across clients. An old document snapshot
+        // is not evidence that the next client supports surrounding text.
+        context.Reset;
         if FLoadedContextId = context_id then
         begin
             FEngine.Reset;
@@ -813,8 +839,8 @@ begin
         nc_shortcut_config_has_duplicates(state.shortcuts) then
         Exit(False);
     for action := Low(TncShortcutAction) to High(TncShortcutAction) do
-        if not nc_shortcut_is_valid(nc_shortcut_for_action(
-            state.shortcuts, action)) then
+        if not nc_shortcut_valid_for_action(nc_shortcut_for_action(
+            state.shortcuts, action), action) then
             Exit(False);
     clear_compositions :=
         (state.input_mode <> FState.input_mode) or
@@ -823,6 +849,8 @@ begin
         (state.wubi_mixed <> FState.wubi_mixed) or
         (state.wubi_context_order <> FState.wubi_context_order) or
         (state.tab_memory <> FState.tab_memory) or
+        (state.emoji_candidates <> FState.emoji_candidates) or
+        (state.shuangpin_full_pinyin <> FState.shuangpin_full_pinyin) or
         (state.fuzzy_pinyin_enabled <> FState.fuzzy_pinyin_enabled) or
         (state.fuzzy_pinyin_rules <> FState.fuzzy_pinyin_rules);
     previous_state := FState;
@@ -911,6 +939,35 @@ begin
     FEngine.Reset;
 end;
 
+// A client which supplies surrounding text (even an empty string) is
+// authoritative. Otherwise keep only what a passed-through key can tell us.
+procedure NoteDocumentKey(engine: TncEngine; const context: TncEngineContext;
+    const event: TncKeyEvent; const key: Word);
+begin
+    if (engine = nil) or context.HasSurrounding or (context.Composition <> '') or
+        event.is_release then Exit;
+    case key of
+        VK_SHIFT, VK_CONTROL, VK_MENU, VK_ESCAPE, VK_F1..VK_F24: Exit;
+    end;
+    if (km_super in event.modifiers) or
+        (((km_control in event.modifiers) or (km_alt in event.modifiers)) and
+        not ((km_control in event.modifiers) and (km_alt in event.modifiers) and
+            (Length(event.text) = 1))) then
+        engine.note_document_typed_text(#1)
+    else
+        case key of
+            VK_BACK: engine.note_document_typed_text(#8);
+            VK_RETURN: engine.note_document_typed_text(#10);
+            VK_SPACE: engine.note_document_typed_text(' ');
+            VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, VK_HOME, VK_END, VK_PRIOR, VK_NEXT,
+            VK_DELETE, VK_INSERT, VK_TAB: engine.note_document_typed_text(#1);
+        else
+            if (Length(event.text) = 1) and (event.text[1] >= ' ') and
+                (event.text[1] <> #127) then
+                engine.note_document_typed_text(event.text);
+        end;
+end;
+
 function TncEngineService.ProcessKey(const context_id: QWord;
     const generation_id: QWord;
     const key_event: TncKeyEvent): TncEngineResult;
@@ -973,7 +1030,11 @@ begin
             (normalized_key_code <> context.ModifierShortcutKeyCode) then
             context.CancelModifierShortcut;
         if km_super in key_event.modifiers then
+        begin
+            if FLoadedContextId = context_id then
+                NoteDocumentKey(FEngine, context, key_event, key_code);
             Exit;
+        end;
         shortcut_matched := nc_find_shortcut_action(FEngine.Config.shortcuts,
             key_code, key_state, shortcut_action);
         if shortcut_matched then
@@ -1042,6 +1103,8 @@ begin
             Result.handled := RemoveCandidate(context, context.SelectedIndex);
             PopulateResult(context, Result);
         end;
+        if not Result.handled then
+            NoteDocumentKey(FEngine, context, key_event, key_code);
         Exit;
     end;
 
@@ -1076,6 +1139,7 @@ begin
 
         if not FEngine.should_handle_key(key_code, key_state) then
         begin
+            NoteDocumentKey(FEngine, context, key_event, key_code);
             // Only directly typed digits arm the decimal rule, never a pasted
             // number or a digit used to select a candidate.
             if (context.Composition = '') and
@@ -1095,6 +1159,8 @@ begin
         end;
 
         Result.handled := FEngine.process_key(key_code, key_state);
+        if not Result.handled then
+            NoteDocumentKey(FEngine, context, key_event, key_code);
         if Result.handled then
         begin
             engine_commit_text := '';

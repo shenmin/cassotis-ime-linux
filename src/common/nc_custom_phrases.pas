@@ -13,9 +13,11 @@ const
     c_custom_phrase_max_shortcut = 32;
     c_custom_phrase_max_text = 4096;
     c_custom_phrase_max_json_bytes = 16 * 1024 * 1024 - 1024;
+    c_custom_phrase_max_candidate_chars = 4;
 
 function nc_custom_phrase_key(const value: string): string;
 function nc_custom_phrase_text_valid(const value: string): Boolean;
+function nc_custom_phrase_candidate_allowed(const value: string): Boolean;
 function nc_custom_phrases_equal(const left, right: TncCustomPhraseList): Boolean;
 function nc_custom_phrases_to_json(const phrases: TncCustomPhraseList): string;
 function nc_parse_custom_phrases(const value: string;
@@ -45,6 +47,32 @@ begin
         if (Ord(ch) < 32) and not (Ord(ch) in [9, 10, 13]) then Exit(False);
 end;
 
+function nc_custom_phrase_candidate_allowed(const value: string): Boolean;
+var idx, count: Integer;
+begin
+    Result := False;
+    if not nc_custom_phrase_text_valid(value) then Exit;
+    count := 0;
+    idx := 1;
+    while idx <= Length(value) do
+    begin
+        Inc(count);
+        if (count > c_custom_phrase_max_candidate_chars) or
+            (Ord(value[idx]) < 32) or (value[idx] = #$0085) or
+            (value[idx] = #$2028) or (value[idx] = #$2029) then Exit;
+        // Count a supplementary character as one, not two UTF-16 units.
+        if (Ord(value[idx]) >= $D800) and (Ord(value[idx]) <= $DBFF) then
+        begin
+            Inc(idx);
+            if (idx > Length(value)) or (Ord(value[idx]) < $DC00) or
+                (Ord(value[idx]) > $DFFF) then Exit;
+        end
+        else if (Ord(value[idx]) >= $DC00) and (Ord(value[idx]) <= $DFFF) then Exit;
+        Inc(idx);
+    end;
+    Result := True;
+end;
+
 function nc_custom_phrases_equal(const left, right: TncCustomPhraseList): Boolean;
 var i: Integer;
 begin
@@ -52,7 +80,8 @@ begin
     if not Result then Exit;
     for i := 0 to High(left) do
         if (left[i].shortcut <> right[i].shortcut) or
-            (left[i].text <> right[i].text) then Exit(False);
+            (left[i].text <> right[i].text) or
+            (left[i].as_candidate <> right[i].as_candidate) then Exit(False);
 end;
 
 function nc_custom_phrases_to_json(const phrases: TncCustomPhraseList): string;
@@ -66,6 +95,8 @@ begin
             root.Add(row);
             row.Add(UTF8Encode(phrase.shortcut));
             row.Add(UTF8Encode(phrase.text));
+            if phrase.as_candidate and nc_custom_phrase_candidate_allowed(phrase.text) then
+                row.Add(True);
         end;
         Result := UTF8Decode(root.AsJSON);
     finally
@@ -203,13 +234,19 @@ begin
             for i := 0 to root.Count - 1 do
             begin
                 row := root.Items[i];
-                if (row.JSONType <> jtArray) or (row.Count <> 2) then Exit;
+                if (row.JSONType <> jtArray) or (row.Count < 2) or (row.Count > 3) then Exit;
                 if (row.Items[0].JSONType <> jtString) or
                     (row.Items[1].JSONType <> jtString) then Exit;
                 parsed[i].shortcut := nc_custom_phrase_key(row.Items[0].AsUnicodeString);
                 parsed[i].text := row.Items[1].AsUnicodeString;
                 if (parsed[i].shortcut = '') or
                     not nc_custom_phrase_text_valid(parsed[i].text) then Exit;
+                if row.Count = 3 then
+                begin
+                    if row.Items[2].JSONType <> jtBoolean then Exit;
+                    parsed[i].as_candidate := row.Items[2].AsBoolean and
+                        nc_custom_phrase_candidate_allowed(parsed[i].text);
+                end;
             end;
             phrases := parsed;
             Result := True;

@@ -425,6 +425,7 @@ const
     c_query = 'SELECT key, value FROM meta WHERE key IN (' +
         '''setting.pinyin_scheme'', ''setting.dictionary_variant'', ' +
         '''setting.wubi_mixed'', ''setting.wubi_context_order'', ''setting.tab_memory'', ' +
+        '''setting.emoji_candidates'', ''setting.shuangpin_full_pinyin'', ' +
         '''setting.full_width_mode'', ' +
         '''setting.punctuation_full_width'', ' +
         '''setting.decimal_period_after_digit'', ' +
@@ -521,6 +522,10 @@ begin
                 state.wubi_context_order := setting_value <> 0
             else if key_name = 'setting.tab_memory' then
                 state.tab_memory := setting_value <> 0
+            else if key_name = 'setting.emoji_candidates' then
+                state.emoji_candidates := setting_value <> 0
+            else if key_name = 'setting.shuangpin_full_pinyin' then
+                state.shuangpin_full_pinyin := setting_value <> 0
             else if key_name = 'setting.full_width_mode' then
                 state.full_width_mode := setting_value <> 0
             else if key_name = 'setting.punctuation_full_width' then
@@ -642,6 +647,10 @@ begin
         UTF8Decode(IntToStr(Ord(state.wubi_context_order)))) and
         ExecutePairStatement(c_upsert_setting, 'setting.tab_memory',
         UTF8Decode(IntToStr(Ord(state.tab_memory)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.emoji_candidates',
+        UTF8Decode(IntToStr(Ord(state.emoji_candidates)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.shuangpin_full_pinyin',
+        UTF8Decode(IntToStr(Ord(state.shuangpin_full_pinyin)))) and
         ExecutePairStatement(c_upsert_setting,
         'setting.dictionary_variant', UTF8Decode(IntToStr(
         Ord(state.dictionary_variant)))) and

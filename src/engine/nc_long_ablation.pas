@@ -14,10 +14,10 @@ interface
 type
     TncLongAblation = (
         la_pool_ranker, la_exact_edge_lattice,
-        la_short_nocontext,
-        // The short-word LM choice also runs without left context. Ablated,
-        // it leaves such input to the dictionary order.
-        la_short_empty_context,
+        // Without a context the dictionary's weights order a key's words: the
+        // short-word choice runs only with one (2026-12-15). Ablated, the
+        // context-free tree chooses without a context as it did before.
+        la_short_weights_without_context,
         // Not a ranking stage: a key that completes a long input's pinyin is
         // decoded as a whole input. Ablated, it extends what earlier keys left.
         la_keystroke_whole_decode,
@@ -81,7 +81,92 @@ type
         // (text_misreads_typed_syllables) is no draft, and a correction that
         // does keeps the draft. Ablated, neither is checked, as before
         // 2026-12-02.
-        la_short_phrase_reading);
+        la_short_phrase_reading,
+        // The long choice and the long repair do not put a word that ends in
+        // a modal particle inside the text in the place of a commoner word
+        // (long_puts_particle_mid_text). Ablated, the tree's choice and the
+        // repair's gate decide alone, as before 2026-12-07.
+        la_long_mid_particle,
+        // The long choice reads the text before the input, as the short-word
+        // choice does (nc_char_lm_choose_long with a context). Ablated, it
+        // reads no context, as before 2026-12-07; an input with nothing before
+        // it is the same either way.
+        la_long_context,
+        // The long repair's shared-LM gain reads the same text before the
+        // input. Ablated, it reads none, as before 2026-12-07.
+        la_repair_lm_context,
+        // The one-key rerank puts its tail entries (dictionary words of
+        // c_char_lm_completion_tail_weight or less) behind the others, and
+        // they move no other entry's features, first call or lead; the
+        // immediate choice leaves them out while a heavier entry can be
+        // chosen. Ablated, the pool keeps the lookup's order and they compete
+        // in the immediate choice, as before 2026-12-10.
+        la_onekey_tail,
+        // With a context the short-word choice makes the call with the
+        // context for every group and chooses among all of its words by the
+        // average of the context tree and the detail tree
+        // (nc_char_lm_choose_short, 2026-12-12). Ablated, the context-free
+        // view decides at a lead of c_char_lm_short_plain_lead over the next
+        // word and else the context tree decides among all of them, the
+        // detail tree switching at a margin, as before 2026-12-10.
+        la_short_context_always,
+        // An entry of three syllables or more that weighs
+        // c_short_phrase_tail_entry_weight or less does not end the
+        // short-phrase stage on its key; the stage's phrase goes before it
+        // unless the shared LM rates the entry, as a clause, at least as
+        // high. Ablated, any entry ends the stage, as before 2026-12-10.
+        la_short_phrase_tail_entry,
+        // In the long search a span's exact words of two or three syllables
+        // of close weights are ordered by their own word-frequency score as
+        // well (lookup_exact_full_pinyin_cached_local). Ablated, by weight
+        // alone, as from 2026-12-09 to 2026-12-11.
+        la_long_frequency_tiebreak,
+        // A phrase of the short-phrase stage that writes a name of the
+        // character LM's training novels the dictionary does not hold
+        // (text_writes_fiction_name) is a draft only where every draft is
+        // such a one, and a correction that writes one where its draft does
+        // not keeps the draft. Ablated, neither is checked, as before
+        // 2026-12-13.
+        la_short_phrase_fiction_name,
+        // After a context a single syllable's characters are ordered by the
+        // model's next-character score, which is the character's whatever it
+        // reads, times the typed reading's share of its readings by weight
+        // (order_single_chars_by_lm; 会 of kuai after 已经6个5 had the score of
+        // hui). Ablated, by the score alone, as before 2026-12-14.
+        la_single_char_reading_share,
+        // With a context the short-word choice leaves the call out where the
+        // context-free view puts the page's first word first by
+        // c_char_lm_short_skip_lead (nc_char_lm_choose_short, 2026-12-17).
+        // Ablated, the call is made for every group, as from 2026-12-12.
+        la_short_context_skip,
+        // Where the one-key completion's immediate choice has no more
+        // characters than the typed syllables (it finishes the syllable being
+        // typed: 这样 at "zheya"), the rerank is not asked
+        // (prepare_one_key_rerank, 2026-12-17). Ablated, the rerank chooses
+        // there as well, as from 2026-12-12.
+        la_onekey_syllable_keep,
+        // Where the long repair's gate refuses the first pass's candidate at
+        // a score of c_long_repair_second_floor or more, the candidate takes
+        // the page's second complete sentence (weighed_rewrite, 2026-12-18).
+        // Ablated, the long choice's runner-up stays there, as before.
+        la_long_refused_second,
+        // What follows a hint's character is taken by the letters the hint
+        // saves so far (nc_char_lm_extend_continuation with saved_letters,
+        // 2026-12-18): freely while the hint is not worth the key that takes
+        // it, and then only where a character more is worth the risk.
+        // Ablated, each character needs the same probability, as before.
+        la_tab_extend_by_gain,
+        // The Tab worker reads the typed syllables itself after the text
+        // before the input and weighs its readings with the page's
+        // (attach_tab_readings, 2026-12-18). Ablated, a hint goes on from
+        // the page's first reading alone, as before.
+        la_tab_own_reading,
+        // A word's next entry that weighs about as much as the heaviest takes
+        // part in the short-phrase stage's drafts as the heaviest does
+        // (c_close_entry_weight, 2026-12-18: 以下 one above 一下 had left
+        // 我修一下 out of the drafts). Ablated, a cut of three words or more
+        // is drafted from each word's heaviest entry alone, as before.
+        la_short_phrase_close_entry);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 
@@ -93,12 +178,17 @@ uses
 const
     c_names: array[TncLongAblation] of string = (
         'pool_ranker', 'exact_edge_lattice',
-        'short_nocontext', 'short_empty_context',
+        'short_weights_without_context',
         'keystroke_whole_decode', 'second_slot_choice',
         'short_phrase', 'short_phrase_draft', 'repair_gate', 'short_phrase_rare_entry',
         'tab_typed_reading', 'tab_context', 'tab_partial_syllable', 'tab_memory',
         'tab_short_next', 'tab_model_over_dictionary', 'tab_hidden_hint',
-        'tab_carry_yield', 'short_phrase_reading');
+        'tab_carry_yield', 'short_phrase_reading', 'long_mid_particle',
+        'long_context', 'repair_lm_context', 'onekey_tail',
+        'short_context_always', 'short_phrase_tail_entry',
+        'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share',
+        'short_context_skip', 'onekey_syllable_keep', 'long_refused_second',
+        'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;

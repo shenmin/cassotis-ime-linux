@@ -15,6 +15,21 @@ evidence from the lexicon. The original code data are BSD-3-Clause,
 copyright 2010 SUN Haifeng; the installed notice is
 `third-party/wubi_haifeng/LICENSE`.
 
+## Stroke and component tables
+
+The simplified and traditional `shape_input_*.txt` files are derived from
+Wiktionary stroke orders, CNS11643, BabelStone IDS and kfcd/chaizi. See
+[the lexicon attribution](https://github.com/shenmin/cassotis-lexicon/blob/v2.12.0/attribution/ATTRIBUTION.md)
+for the source revisions, and the distributed `third-party/shape_input/NOTICE.txt`
+and `CHAIZI-LICENSE.txt` for attribution and terms.
+
+## Emoji tables
+
+The `emoji_*.txt` files use Unicode CLDR 49 Chinese annotations and Unicode
+Emoji data (Unicode License v3). The installed notices and license are
+`third-party/emoji/NOTICE.txt` and `third-party/emoji/UNICODE-LICENSE.txt`.
+No Emoji font is distributed.
+
 ## CC-CEDICT
 
 - Name: CC-CEDICT Chinese-English Dictionary

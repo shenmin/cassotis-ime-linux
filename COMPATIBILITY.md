@@ -16,6 +16,28 @@ preserved. This verifies the installer fix, not full Fedora input-framework or
 application compatibility. It does not repair directory attributes damaged by
 an older installer; see the [system-install warning](README.md#system-installation).
 
+## v2.12.0 Validation
+
+Both Ubuntu 26.04.1 builds completed the same five Pinyin benchmarks. See the
+[measurements](BENCHMARK.md#v2120-native-measurements) or
+[中文实测](BENCHMARK.CN.md#v2120-原生实测).
+
+| Architecture | Core tests | Process-cold first / maximum key (ms) | Blocked-model first / maximum key (ms) | Stress RSS growth (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| x86_64 | 1,211 | 5.956 / 37.640 | 5.917 / 27.391 | 148 |
+| aarch64 | 1,211 | 5.739 / 63.328 | 5.729 / 25.631 | 0 |
+
+The cold trials used 41 keys per new process without dropping OS file caches.
+Stress growth compares warm and final RSS over 8,300 IPC key events, not total
+memory use. Both architectures passed incremental and whole-input candidate
+checks in simplified and traditional Chinese, with and without the model.
+
+Isolated IBus and Fcitx 5 sessions tested a Ctrl tap, Ctrl+C passthrough,
+committing pending input when switching to English, mode indicators, cursor
+movement in Pinyin, and committing characters by stroke and component.
+The tests check what the frameworks receive. They do not verify the icon or
+label rendered by every panel, application, desktop theme or compositor.
+
 ## v2.11.0 Validation
 
 Both Ubuntu 26.04.1 architectures completed the five Pinyin suites, including

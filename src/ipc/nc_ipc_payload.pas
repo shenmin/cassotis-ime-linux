@@ -16,8 +16,8 @@ const
     c_ipc_engine_state_shortcuts_schema_version = 3;
     c_ipc_engine_state_debug_schema_version = 4;
     c_ipc_engine_state_decimal_schema_version = 6;
-    c_ipc_engine_state_schema_version = 12;
-    c_ipc_engine_result_schema_version = 2;
+    c_ipc_engine_state_schema_version = 13;
+    c_ipc_engine_result_schema_version = 3;
     c_ipc_payload_max_text_bytes = 1024 * 1024;
     c_ipc_payload_max_candidates = 256;
 
@@ -178,8 +178,8 @@ begin
     if config.signature <> c_nc_shortcut_config_signature then
         Exit(False);
     for action := Low(TncShortcutAction) to High(TncShortcutAction) do
-        if not nc_shortcut_is_valid(nc_shortcut_for_action(config,
-            action)) then
+        if not nc_shortcut_valid_for_action(nc_shortcut_for_action(config,
+            action), action) then
             Exit(False);
     Result := not nc_shortcut_config_has_duplicates(config);
 end;
@@ -736,6 +736,7 @@ begin
             writer.WriteString(candidate.comment);
         end;
         writer.WriteString(engine_result.raw_input_candidate);
+        writer.WriteInt32(engine_result.preedit_caret);
         Result := writer.Finish;
     finally
         writer.Free;
@@ -857,6 +858,10 @@ begin
         end;
         if Result and (version >= 2) then
             Result := reader.ReadString(engine_result.raw_input_candidate);
+        if Result and (version >= 3) then
+            Result := reader.ReadInt32(engine_result.preedit_caret) and
+                (engine_result.preedit_caret >= -1) and
+                (engine_result.preedit_caret <= Length(engine_result.preedit_text));
         if Result and ((engine_result.raw_input_selected and
             (engine_result.raw_input_candidate = '')) or
             ((engine_result.raw_input_candidate <> '') and
@@ -957,6 +962,8 @@ begin
         writer.WriteByte(Ord(state.select_character_keys));
         writer.WriteByte(Ord(state.wubi_mixed) or (Ord(state.wubi_context_order) shl 1));
         writer.WriteByte(Ord(state.tab_memory));
+        writer.WriteByte(Ord(state.emoji_candidates) or
+            (Ord(state.shuangpin_full_pinyin) shl 1));
         Result := writer.Finish;
     finally
         writer.Free;
@@ -979,7 +986,7 @@ var
     candidate_layout: Byte;
     second_third_candidate_keys: Byte;
     select_character_keys: Byte;
-    wubi_flags, tab_memory: Byte;
+    wubi_flags, tab_memory, display_flags: Byte;
     reserved: Word;
     reserved_byte: Byte;
 begin
@@ -995,6 +1002,7 @@ begin
         select_character_keys := Ord(sck_none);
         wubi_flags := 2; // Older states use pinyin and enable contextual Wubi ordering.
         tab_memory := 1;
+        display_flags := 1;
         reserved := 0;
         reserved_byte := 0;
         Result := ReadPayloadHeaderVersion(reader, version) and
@@ -1034,6 +1042,8 @@ begin
             Result := reader.ReadByte(wubi_flags);
         if Result and (version >= 12) then
             Result := reader.ReadByte(tab_memory) and (tab_memory <= 1);
+        if Result and (version >= 13) then
+            Result := reader.ReadByte(display_flags) and (display_flags <= 3);
         if Result and (version < 11) and ((candidate_page_key_scheme > Ord(cpks_shift_tab)) or
             (second_third_candidate_keys > Ord(stck_semicolon_quote)) or
             (select_character_keys > Ord(sck_brackets))) then
@@ -1149,6 +1159,8 @@ begin
             state.wubi_mixed := (wubi_flags and 1) <> 0;
             state.wubi_context_order := (wubi_flags and 2) <> 0;
             state.tab_memory := tab_memory <> 0;
+            state.emoji_candidates := (display_flags and 1) <> 0;
+            state.shuangpin_full_pinyin := (display_flags and 2) <> 0;
             state.full_width_mode := (flags and c_state_flag_full_width) <> 0;
             state.punctuation_full_width :=
                 (flags and c_state_flag_punctuation_full_width) <> 0;

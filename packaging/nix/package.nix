@@ -19,6 +19,7 @@ stdenv.mkDerivation {
       "VERSION" "LICENSE" "NOTICE.md" "cassotis_ime_yanquan_mark.png"
       "docs/LEXICON_ATTRIBUTION.md" "docs/LCCC-LICENSE.txt"
       "adapters" "src" "third_party" "tools/control"
+      "data/emoji_sc.txt" "data/emoji_tc.txt" "data/shape_input_sc.txt" "data/shape_input_tc.txt"
       "data/models/char_lm" "data/runtime-assets.sha256" "data/wubi86_table.txt"
       "scripts/build.sh" "scripts/common.sh" "scripts/validate_runtime_assets.sh"
       "scripts/char_lm_model_parts.py" "scripts/model_weights.py"
@@ -59,7 +60,7 @@ stdenv.mkDerivation {
     cassotis_stage_neural_runtime build/bin "$runtime"
     ln -s ${lib.getLib sqlite}/lib/libsqlite3.so.0 "$runtime/libsqlite3.so.0"
     ln -s ${dictionaries}/dict_{sc,tc}.db "$data/"
-    install -m644 data/wubi86_table.txt "$data/"
+    install -m644 data/{wubi86_table,shape_input_sc,shape_input_tc,emoji_sc,emoji_tc}.txt "$data/"
 
     install -Dm755 build/bin/libcassotis.so "$out/lib/fcitx5/libcassotis.so"
     sed -e "s|@VERSION@|$version|g" \
@@ -72,6 +73,9 @@ stdenv.mkDerivation {
     sed -i '1c#!${settingsPython}/bin/python3' "$runtime/cassotis-settings"
     install -m644 LICENSE NOTICE.md "$doc/"
     install -Dm644 -t "$doc/docs" docs/{LEXICON_ATTRIBUTION.md,LCCC-LICENSE.txt}
+    for component in emoji shape_input; do
+      install -Dm644 -t "$doc/third-party/$component" third_party/$component/*.txt
+    done
     for component in onnxruntime opencc wubi_haifeng; do
       install -Dm644 third_party/$component/LICENSE "$doc/third-party/$component/LICENSE"
     done

@@ -119,6 +119,12 @@ type
         procedure begin_learning_batch; virtual;
         procedure commit_learning_batch; virtual;
         procedure rollback_learning_batch; virtual;
+        { The lookups between begin_read_batch and end_read_batch read the base
+          dictionary in one read transaction (nested calls count): an
+          autocommit statement locks and unlocks the file every time, about ten
+          microseconds of system calls a query. }
+        procedure begin_read_batch; virtual;
+        procedure end_read_batch; virtual;
         procedure set_debug_mode(const enabled: Boolean); virtual;
         procedure set_fuzzy_pinyin_config(const enabled: Boolean;
             const rules: TncFuzzyPinyinRules); virtual;
@@ -211,6 +217,17 @@ type
           tells. }
         function text_misreads_typed_syllables(const text: string;
             const typed: TArray<string>; const parts: TArray<Integer>): Boolean; virtual;
+        { Whether a text writes a name (or a term) of the character LM's
+          training novels as such: a pair of characters of the novels that the
+          dictionary holds in no word of the text, and whose characters do not
+          both belong to other words of it (裴之嘛, where 配置嘛 was meant).
+          False where nothing tells. }
+        function text_writes_fiction_name(const text: string): Boolean; virtual;
+        { A text's readings in the base dictionary with the heaviest weight of
+          each, the heaviest first; False where the provider does not know
+          them. }
+        function get_reading_weights(const text: string; out readings: TArray<string>;
+            out weights: TArray<Integer>): Boolean; virtual;
         function import_user_choices(const entries: TncUserWordImportEntries;
             out imported: Integer): Boolean; virtual;
         { The words the user dictionary has learned, with how often each was
@@ -527,6 +544,14 @@ procedure TncDictionaryProvider.begin_learning_batch;
 begin
 end;
 
+procedure TncDictionaryProvider.begin_read_batch;
+begin
+end;
+
+procedure TncDictionaryProvider.end_read_batch;
+begin
+end;
+
 procedure TncDictionaryProvider.commit_learning_batch;
 begin
 end;
@@ -805,6 +830,19 @@ end;
 function TncDictionaryProvider.text_misreads_typed_syllables(const text: string;
     const typed: TArray<string>; const parts: TArray<Integer>): Boolean;
 begin
+    Result := False;
+end;
+
+function TncDictionaryProvider.text_writes_fiction_name(const text: string): Boolean;
+begin
+    Result := False;
+end;
+
+function TncDictionaryProvider.get_reading_weights(const text: string; out readings: TArray<string>;
+    out weights: TArray<Integer>): Boolean;
+begin
+    readings := nil;
+    weights := nil;
     Result := False;
 end;
 

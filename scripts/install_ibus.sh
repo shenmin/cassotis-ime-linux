@@ -172,7 +172,12 @@ stage_icon="$staging_dir/cassotis-ime.png"
 install -d -m 0700 "$stage_libexec" "$stage_data"
 install -m 0644 "$icon_source" "$stage_icon"
 install -m 0644 "$dictionary_path" "$stage_data/dict_sc.db"
-install -m 0644 "$cassotis_root/data/wubi86_table.txt" "$stage_data/wubi86_table.txt"
+for table in wubi86_table.txt emoji_sc.txt emoji_tc.txt shape_input_sc.txt shape_input_tc.txt; do
+    install -m 0644 "$cassotis_root/data/$table" "$stage_data/$table"
+done
+for notice in emoji/NOTICE.txt emoji/UNICODE-LICENSE.txt shape_input/NOTICE.txt shape_input/CHAIZI-LICENSE.txt; do
+    install -D -m 0644 "$cassotis_root/third_party/$notice" "$stage_data/licenses/$notice"
+done
 install -m 0644 "$cassotis_root/third_party/wubi_haifeng/LICENSE" "$stage_data/wubi.BSD"
 if [[ -n "$traditional_dictionary_path" ]]; then
     install -m 0644 "$traditional_dictionary_path" "$stage_data/dict_tc.db"
@@ -253,7 +258,13 @@ install -d -m 0755 "$applications_dir" "$icon_dir"
 cassotis_atomic_install "$stage_data/dict_sc.db" "$data_dir/dict_sc.db" 0644
 install -d -m 0755 "$data_home/doc/cassotis-ime/third-party/wubi_haifeng"
 cassotis_atomic_install "$stage_data/wubi.BSD" "$data_home/doc/cassotis-ime/third-party/wubi_haifeng/LICENSE" 0644
-cassotis_atomic_install "$stage_data/wubi86_table.txt" "$data_dir/wubi86_table.txt" 0644
+for table in wubi86_table.txt emoji_sc.txt emoji_tc.txt shape_input_sc.txt shape_input_tc.txt; do
+    cassotis_atomic_install "$stage_data/$table" "$data_dir/$table" 0644
+done
+for notice in emoji/NOTICE.txt emoji/UNICODE-LICENSE.txt shape_input/NOTICE.txt shape_input/CHAIZI-LICENSE.txt; do
+    install -d -m 0755 "$data_home/doc/cassotis-ime/third-party/${notice%/*}"
+    cassotis_atomic_install "$stage_data/licenses/$notice" "$data_home/doc/cassotis-ime/third-party/$notice" 0644
+done
 if [[ -n "$traditional_dictionary_path" ]]; then
     cassotis_atomic_install "$stage_data/dict_tc.db" "$data_dir/dict_tc.db" 0644
 fi

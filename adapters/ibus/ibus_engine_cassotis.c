@@ -118,6 +118,24 @@ static IBusProperty *new_property(const gchar *key,
                              state, sub_properties);
 }
 
+/* GNOME Shell reads InputMode's symbol; icon-based panels read its icon. */
+static IBusProperty *input_mode_property(const CassotisIbusEngine *self)
+{
+    const gboolean english = self->state.input_mode == CASSOTIS_INPUT_ENGLISH;
+    IBusProperty *mode = new_property(
+        CASSOTIS_PROP_INPUT_MODE, PROP_TYPE_NORMAL, english ? "英文" : "中文",
+        english ? "切换到中文" : "切换到英文", PROP_STATE_UNCHECKED, NULL);
+    ibus_property_set_symbol(mode, ibus_text_new_from_string(english ? "英" : "中"));
+    ibus_property_set_icon(mode, english ? "input-keyboard" : "cassotis-ime");
+    return mode;
+}
+
+static void update_input_mode(CassotisIbusEngine *self)
+{
+    if (self->enabled && self->focused)
+        ibus_engine_update_property(IBUS_ENGINE(self), input_mode_property(self));
+}
+
 static void register_properties(CassotisIbusEngine *self)
 {
     IBusPropList *properties;
@@ -126,6 +144,7 @@ static void register_properties(CassotisIbusEngine *self)
     if (!self->enabled || !self->focused)
         return;
     properties = ibus_prop_list_new();
+    ibus_prop_list_append(properties, input_mode_property(self));
     property = new_property(
         CASSOTIS_PROP_SETTINGS, PROP_TYPE_NORMAL,
         "\xE8\xAE\xBE\xE7\xBD\xAE",
@@ -153,6 +172,8 @@ static gboolean refresh_engine_state(CassotisIbusEngine *self)
               self->state.wubi_mixed != observed_state.wubi_mixed ||
               self->state.wubi_context_order != observed_state.wubi_context_order ||
               self->state.tab_memory != observed_state.tab_memory ||
+              self->state.emoji_candidates != observed_state.emoji_candidates ||
+              self->state.shuangpin_full_pinyin != observed_state.shuangpin_full_pinyin ||
               self->state.fuzzy_pinyin_enabled !=
                   observed_state.fuzzy_pinyin_enabled ||
               self->state.fuzzy_pinyin_rules !=
@@ -180,8 +201,10 @@ static gboolean refresh_engine_state(CassotisIbusEngine *self)
                      sizeof(self->state.shortcuts)) != 0;
     self->state = observed_state;
     self->state_valid = TRUE;
-    if (changed)
+    if (changed) {
         clear_ui(IBUS_ENGINE(self));
+        update_input_mode(self);
+    }
     return TRUE;
 }
 
@@ -224,6 +247,7 @@ static gboolean update_engine_state(CassotisIbusEngine *self,
         return FALSE;
     }
     self->state = *state;
+    update_input_mode(self);
     self->state_valid = TRUE;
     clear_ui(IBUS_ENGINE(self));
     return TRUE;
@@ -295,6 +319,11 @@ static gboolean synchronize_context(CassotisIbusEngine *self)
             return FALSE;
         }
         self->context_active = self->desired_active;
+        if (!self->context_active) {
+            self->has_surrounding = FALSE;
+            self->surrounding_cursor = 0;
+            g_clear_pointer(&self->surrounding_text, g_free);
+        }
     }
     return TRUE;
 }
@@ -305,7 +334,7 @@ static gchar *candidate_display_text(const CassotisEngineState *state,
     const gchar *candidate_text =
         candidate->text != NULL ? candidate->text : "";
 
-    const gchar *hint = candidate->has_wubi_hint && candidate->comment
+    const gchar *hint = (candidate->has_wubi_hint || candidate->has_quick_hint) && candidate->comment
                             ? candidate->comment : "";
     const gchar *gap = *hint ? "  " : "";
     if (state->debug_mode && candidate->has_dictionary_weight) {
@@ -397,7 +426,8 @@ static void render_result(CassotisIbusEngine *self,
     if (result->preedit_text != NULL && result->preedit_text[0] != '\0') {
         text = ibus_text_new_from_string(result->preedit_text);
         ibus_engine_update_preedit_text(
-            engine, text, (guint)g_utf8_strlen(result->preedit_text, -1), TRUE);
+            engine, text, result->preedit_caret >= 0 ? (guint)result->preedit_caret :
+                          (guint)g_utf8_strlen(result->preedit_text, -1), TRUE);
     } else {
         ibus_engine_hide_preedit_text(engine);
     }
@@ -670,21 +700,21 @@ static gboolean cassotis_process_key_event(IBusEngine *engine,
     special_key = translate_special_key(keyval);
     if (is_release) {
         gboolean handled;
-        if (special_key != CASSOTIS_KEY_SHIFT)
+        if (special_key != CASSOTIS_KEY_SHIFT && special_key != CASSOTIS_KEY_CONTROL)
             return FALSE;
         handled = send_key_event(self, special_key, modifiers, keycode, TRUE,
                                  FALSE, "");
         if (handled)
             refresh_engine_state(self);
-        /* The matching Shift press is passed through to the application.
-           Passing the release through as well prevents a latched Shift state
-           after Cassotis handles the bare-Shift mode toggle internally. */
+        /* Pair modifier press and release in the application even on a mode change. */
         return FALSE;
     }
     if ((!self->state_valid && !refresh_engine_state(self)))
         return FALSE;
     if (cassotis_shortcut_matches_keysym(
             &self->state.shortcuts.open_settings, keyval, modifiers)) {
+        if (modifiers & (CASSOTIS_MODIFIER_SHIFT | CASSOTIS_MODIFIER_CONTROL))
+            send_key(self, CASSOTIS_KEY_NONE, 0, keycode, "");
         launch_settings();
         return TRUE;
     }
@@ -697,6 +727,8 @@ static gboolean cassotis_process_key_event(IBusEngine *engine,
         return send_key(self, CASSOTIS_KEY_NONE, modifiers, keycode,
                         text_value);
     }
+    if (modifiers & (CASSOTIS_MODIFIER_SHIFT | CASSOTIS_MODIFIER_CONTROL))
+        send_key(self, CASSOTIS_KEY_NONE, 0, keycode, "");
     return FALSE;
 }
 

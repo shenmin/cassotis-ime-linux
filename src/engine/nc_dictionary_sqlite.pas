@@ -72,6 +72,10 @@ type
         m_query_path_penalty_prune_countdown: Integer;
         m_context_query_choice_prune_countdown: Integer;
         m_write_batch_depth: Integer;
+        // begin_read_batch: the depth, and whether the base connection holds
+        // the read transaction it began.
+        m_read_batch_depth: Integer;
+        m_read_batch_open: Boolean;
         m_base_connection: TncSqliteConnection;
         m_user_connection: TncSqliteConnection;
         m_user_script_enabled: Boolean;
@@ -207,6 +211,7 @@ type
         m_exact_base_entry_cache: TDictionary<string, Boolean>;
         m_normalized_base_entry_cache: TDictionary<string, Boolean>;
         m_word_frequency_cache: TDictionary<string, Integer>;
+        m_conversation_frequency_cache: TDictionary<string, Integer>;
         m_word_frequency_missing: Boolean;
         m_stmt_word_frequency: Psqlite3_stmt;
         m_conversation_frequency_missing: Boolean;
@@ -442,6 +447,8 @@ type
         procedure begin_learning_batch; override;
         procedure commit_learning_batch; override;
         procedure rollback_learning_batch; override;
+        procedure begin_read_batch; override;
+        procedure end_read_batch; override;
         procedure set_debug_mode(const enabled: Boolean); override;
         procedure set_fuzzy_pinyin_config(const enabled: Boolean;
             const rules: TncFuzzyPinyinRules); override;
@@ -514,6 +521,9 @@ type
             const typed: TArray<string>): Boolean; override;
         function text_misreads_typed_syllables(const text: string;
             const typed: TArray<string>; const parts: TArray<Integer>): Boolean; override;
+        function text_writes_fiction_name(const text: string): Boolean; override;
+        function get_reading_weights(const text: string; out readings: TArray<string>;
+            out weights: TArray<Integer>): Boolean; override;
         function get_text_readings(const text: string): TArray<string>;
         function get_text_readings_weighted(const text: string): TncTextReadings;
         function get_candidate_penalty(const pinyin: string; const text: string): Integer; override;
@@ -527,7 +537,7 @@ type
 
 implementation
 
-uses nc_chinese_script;
+uses nc_chinese_script, nc_char_lm_traditional;
 
 function starts_with_text(const value: string; const prefix: string;
     const ignore_case: Boolean = False): Boolean;
@@ -547,6 +557,7 @@ begin
 end;
 
 {$I nc_char_alone_scores.inc}
+{$I nc_fiction_name_pairs.inc}
 
 var
     g_user_data_generation: Integer;
@@ -2711,6 +2722,8 @@ begin
     m_query_path_penalty_prune_countdown := 64;
     m_context_query_choice_prune_countdown := 64;
     m_write_batch_depth := 0;
+    m_read_batch_depth := 0;
+    m_read_batch_open := False;
     m_stmt_context_bonus := nil;
     m_stmt_context_trigram_bonus := nil;
     m_stmt_base_query_path_bonus := nil;
@@ -2835,6 +2848,7 @@ begin
     m_exact_base_entry_cache := TDictionary<string, Boolean>.Create;
     m_normalized_base_entry_cache := TDictionary<string, Boolean>.Create;
     m_word_frequency_cache := TDictionary<string, Integer>.Create;
+    m_conversation_frequency_cache := TDictionary<string, Integer>.Create;
     m_word_frequency_missing := False;
     m_stmt_word_frequency := nil;
     m_conversation_frequency_missing := False;
@@ -3149,6 +3163,7 @@ begin
         m_normalized_base_entry_cache := nil;
     end;
     FreeAndNil(m_word_frequency_cache);
+    FreeAndNil(m_conversation_frequency_cache);
     if m_single_char_readings_cache <> nil then
     begin
         m_single_char_readings_cache.Free;
@@ -6840,6 +6855,34 @@ begin
     Inc(m_write_batch_depth);
 end;
 
+// A read batch of the base dictionary (a keystroke's lookups): one read
+// transaction instead of a lock and an unlock of the file for every statement.
+// Only a base opened read-only takes part, and only one opened already (the
+// first lookup that opens it runs as before). The data is the same, so every
+// lookup gives what it gave; another process writing the file waits until the
+// batch ends, as it waited for each statement.
+procedure TncSqliteDictionary.begin_read_batch;
+begin
+    Inc(m_read_batch_depth);
+    if (m_read_batch_depth = 1) and (not m_read_batch_open) and m_base_ready and
+        m_base_connection_read_only and (m_base_connection <> nil) and
+        m_base_connection.opened then
+        m_read_batch_open := m_base_connection.exec('BEGIN;');
+end;
+
+procedure TncSqliteDictionary.end_read_batch;
+begin
+    if m_read_batch_depth <= 0 then
+        Exit;
+    Dec(m_read_batch_depth);
+    if (m_read_batch_depth = 0) and m_read_batch_open then
+    begin
+        m_read_batch_open := False;
+        if (m_base_connection <> nil) and m_base_connection.opened then
+            m_base_connection.exec('COMMIT;');
+    end;
+end;
+
 procedure TncSqliteDictionary.commit_learning_batch;
 begin
     if m_write_batch_depth <= 0 then
@@ -9179,8 +9222,8 @@ begin
         (not (
             ((Length(pinyin_key) > 2) and (pinyin_key[Length(pinyin_key)] = 'r') and
                 (Copy(pinyin_key, Length(pinyin_key) - 1, 2) <> 'er') and
-                ((Copy(text_key, Length(text_key), 1) = '儿') or
-                (Copy(text_key, Length(text_key), 1) = '兒')) and
+                ((Copy(text_key, Length(text_key), 1) = #$513F) or
+                (Copy(text_key, Length(text_key), 1) = #$5152)) and
                 is_full_pinyin_key(Copy(pinyin_key, 1, Length(pinyin_key) - 1) + #39 + 'er')) or
             is_full_pinyin_key(pinyin_key))) then
     begin
@@ -9188,8 +9231,8 @@ begin
     end;
     if (Length(pinyin_key) > 2) and (pinyin_key[Length(pinyin_key)] = 'r') and
         (Copy(pinyin_key, Length(pinyin_key) - 1, 2) <> 'er') and
-        ((Copy(text_key, Length(text_key), 1) = '儿') or
-        (Copy(text_key, Length(text_key), 1) = '兒')) and
+        ((Copy(text_key, Length(text_key), 1) = #$513F) or
+        (Copy(text_key, Length(text_key), 1) = #$5152)) and
         is_full_pinyin_key(Copy(pinyin_key, 1, Length(pinyin_key) - 1) + #39 + 'er') then
     begin
         pinyin_key := Copy(pinyin_key, 1, Length(pinyin_key) - 1) + #39 + 'er';
@@ -11436,6 +11479,9 @@ begin
         if m_base_connection = nil then
         begin
             m_base_connection := TncSqliteConnection.create(m_base_db_path);
+            // Most lookups prepare their statement at every call: the
+            // connection keeps the statements instead (nc_sqlite).
+            m_base_connection.statement_cache := True;
         end;
 
         m_base_ready := m_base_connection.open(SQLITE_OPEN_READONLY) and
@@ -11496,6 +11542,7 @@ begin
             if m_user_connection = nil then
             begin
                 m_user_connection := TncSqliteConnection.create(m_user_db_path);
+                m_user_connection.statement_cache := True;
             end;
 
             m_user_ready := m_user_connection.open(
@@ -11746,6 +11793,8 @@ begin
             m_stmt_char_reverse_lm_entries_400 := nil;
         end;
     end;
+    // Closing ends the read transaction of a read batch as well.
+    m_read_batch_open := False;
     if m_base_connection <> nil then
     begin
         m_base_connection.close;
@@ -12125,6 +12174,8 @@ begin
         m_normalized_base_entry_cache.Clear;
     end;
     if m_word_frequency_cache <> nil then m_word_frequency_cache.Clear;
+    if m_conversation_frequency_cache <> nil then
+        m_conversation_frequency_cache.Clear;
     m_word_frequency_missing := False;
     m_conversation_frequency_missing := False;
     if m_single_char_readings_cache <> nil then
@@ -12914,6 +12965,14 @@ var
         end;
     end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
+    // The commonness tie-break: an exact word of a page of two or three
+    // syllables within 96 (or 90%) of the heaviest gains by the weights of
+    // the longer words that begin with it or hold it. Those are other keys'
+    // words, so adding one moved this key's order (阴雨天 turned yinyu from
+    // 隐喻 to 阴雨). Keep the tie-break only for the standalone builder.
+    // Runtime lookup uses the entry's own weight, leaving contextual
+    // disambiguation to the ranker.
     procedure apply_short_exact_commonness_tiebreak;
     const
         c_min_syllables = 2;
@@ -12992,6 +13051,7 @@ var
             exact_indexes.Free;
         end;
     end;
+{$ENDIF}
 begin
     SetLength(results, 0);
     Result := False;
@@ -13181,7 +13241,9 @@ begin
             add_administrative_place_prefix_candidates;
         end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
         apply_short_exact_commonness_tiebreak;
+{$ENDIF}
         SetLength(results, list.Count);
         for idx := 0 to list.Count - 1 do
         begin
@@ -14471,6 +14533,14 @@ var
     end;
   end;
 
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
+    // The commonness tie-break: an exact word of a page of two or three
+    // syllables within 96 (or 90%) of the heaviest gains by the weights of
+    // the longer words that begin with it or hold it. Those are other keys'
+    // words, so adding one moved this key's order (阴雨天 turned yinyu from
+    // 隐喻 to 阴雨). Keep the tie-break only for the standalone builder.
+    // Runtime lookup uses the entry's own weight, leaving contextual
+    // disambiguation to the ranker.
     procedure apply_short_full_pinyin_commonness_tiebreak;
     const
         c_min_syllables = 2;
@@ -14563,6 +14633,7 @@ var
             exact_indexes.Free;
         end;
     end;
+{$ENDIF}
 
     function get_single_letter_full_query_spoken_bonus(const text_value_local: string): Integer;
     begin
@@ -16035,7 +16106,9 @@ begin
         end;
 
         apply_text_learning_bonus;
+{$IFDEF NC_SHORT_PROMOTION_BUILDER}
         apply_short_full_pinyin_commonness_tiebreak;
+{$ENDIF}
         apply_single_letter_full_query_spoken_bonus;
         enforce_single_letter_exact_group_priority;
         apply_candidate_score_caps;
@@ -20346,6 +20419,17 @@ begin
     Result := get_text_readings_weighted(text).readings;
 end;
 
+function TncSqliteDictionary.get_reading_weights(const text: string; out readings: TArray<string>;
+    out weights: TArray<Integer>): Boolean;
+var
+    found: TncTextReadings;
+begin
+    found := get_text_readings_weighted(text);
+    readings := found.readings;
+    weights := found.weights;
+    Result := Length(readings) > 0;
+end;
+
 function TncSqliteDictionary.get_text_readings_weighted(const text: string): TncTextReadings;
 const
     select_sql = 'SELECT pinyin, MAX(weight) AS heaviest FROM dict_base WHERE text = ?1 ' +
@@ -20772,16 +20856,94 @@ begin
         (best_score[count] - clean_score[count] < c_misreading_lead));
 end;
 
+// Whether two characters are a pair of nc_fiction_name_pairs.inc: a name or
+// a term the character LM learned from its training novels.
+function is_fiction_name_pair(const first, second: Char): Boolean;
+var
+    code: Cardinal;
+    first_idx, last_idx, middle: Integer;
+begin
+    code := (Cardinal(Word(first)) shl 16) or Word(second);
+    first_idx := 0;
+    last_idx := High(c_fiction_name_pairs);
+    while first_idx <= last_idx do
+    begin
+        middle := (first_idx + last_idx) div 2;
+        if c_fiction_name_pairs[middle] = code then
+            Exit(True);
+        if c_fiction_name_pairs[middle] < code then
+            first_idx := middle + 1
+        else
+            last_idx := middle - 1;
+    end;
+    Result := False;
+end;
+
+// The character LM's training text holds novels, and the model learned their
+// names as words: after a comma it puts 裴 far above the other characters of
+// pei and 之 after it at 0.08 nats, so the short-phrase stage's correction (the
+// same model read with the syllables) turned 配置嘛 into 裴之嘛 for "peizhima",
+// and the shared LM agreed. The novels write 裴之 3,104 times, the general text
+// about once in six million characters. A text writes such a name where a pair
+// in nc_fiction_name_pairs.inc occurs in it, no dictionary
+// word of two to four characters of the text holds both of its characters, and
+// they do not both belong to other words of the text: 森林知道 holds 林知 of a
+// name (林知夏) and writes 森林|知道.
+function TncSqliteDictionary.text_writes_fiction_name(const text: string): Boolean;
+const
+    c_longest_word = 4;
+var
+    idx, first, stop: Integer;
+    held, left_word, right_word: Boolean;
+    simplified: string;
+
+    function is_word(const start, size: Integer): Boolean;
+    begin
+        Result := (size >= 2) and (start >= 1) and (start + size - 1 <= Length(text)) and
+            (Length(get_text_readings(Copy(text, start, size))) > 0);
+    end;
+begin
+    Result := False;
+    // The novels are simplified text; a traditional text is looked up by its
+    // simplified characters (蕭炎 as 萧炎), character for character.
+    simplified := nc_traditional_to_simplified(text);
+    if Length(simplified) <> Length(text) then
+        simplified := text;
+    for idx := 1 to Length(text) - 1 do
+    begin
+        if not is_fiction_name_pair(simplified[idx], simplified[idx + 1]) then
+            Continue;
+        held := False;
+        for first := Max(1, idx + 2 - c_longest_word) to idx do
+            for stop := idx + 1 to Min(Length(text), first + c_longest_word - 1) do
+                held := held or is_word(first, stop - first + 1);
+        if held then
+            Continue;
+        left_word := False;
+        for first := Max(1, idx + 1 - c_longest_word) to idx - 1 do
+            left_word := left_word or is_word(first, idx - first + 1);
+        right_word := False;
+        for stop := idx + 2 to Min(Length(text), idx + c_longest_word) do
+            right_word := right_word or is_word(idx + 1, stop - idx);
+        if not (left_word and right_word) then
+            Exit(True);
+    end;
+end;
+
 function TncSqliteDictionary.get_conversation_frequency_score(const text: string): Integer;
 const
     select_sql = 'SELECT score FROM dict_base_conversation_frequency WHERE text = ?1 LIMIT 1';
+    c_cache_limit = 16384;
 var
     text_key: string;
+    step_result: Integer;
 begin
     Result := 0;
     text_key := Trim(text);
     if (text_key = '') or m_conversation_frequency_missing or (not ensure_open) or
         (not m_base_ready) or (m_base_connection = nil) then
+        Exit;
+    if m_conversation_frequency_cache.TryGetValue(text_key, Result) then
         Exit;
     if (m_stmt_conversation_frequency = nil) and
         not m_base_connection.prepare(select_sql, m_stmt_conversation_frequency) then
@@ -20790,9 +20952,16 @@ begin
         Exit;
     end;
     try
-        if m_base_connection.BindText(m_stmt_conversation_frequency, 1, text_key) and
-            (m_base_connection.step(m_stmt_conversation_frequency) = SQLITE_ROW) then
-            Result := m_base_connection.ColumnInt(m_stmt_conversation_frequency, 0);
+        if not m_base_connection.BindText(m_stmt_conversation_frequency, 1, text_key) then
+            Exit;
+        step_result := m_base_connection.step(m_stmt_conversation_frequency);
+        if step_result = SQLITE_ROW then
+            Result := m_base_connection.ColumnInt(m_stmt_conversation_frequency, 0)
+        else if step_result <> SQLITE_DONE then
+            Exit;
+        if m_conversation_frequency_cache.Count >= c_cache_limit then
+            m_conversation_frequency_cache.Clear;
+        m_conversation_frequency_cache.AddOrSetValue(text_key, Result);
     finally
         m_base_connection.reset(m_stmt_conversation_frequency);
         m_base_connection.clear_bindings(m_stmt_conversation_frequency);

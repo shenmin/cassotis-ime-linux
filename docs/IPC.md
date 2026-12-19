@@ -139,7 +139,7 @@ cursor convention at this boundary.
 
 ## Engine Result
 
-The schema-v2 result contains handled/selection/page/error fields and a result
+The schema-v3 result contains handled/selection/page/error fields and a result
 flags byte followed by commit text, preedit text, normalized query, one-key
 completion, error text, and at most 256 candidates. Result flag bit 0 is
 `async_pending`: the ordinary key result is complete and immediately
@@ -166,7 +166,14 @@ together and restarted; older decoders reject new flags rather than treating
 numeric-conversion input as candidate-selection keys.
 Each candidate contains source, display kind, dictionary-weight/deletable
 flags, final score, dictionary weight, fuzzy cost and rule mask, text, and
-annotation.
+annotation. Sources are 0 rule, 1 user, 2 quick input, 3 Wubi, 4 emoji and
+5 custom phrase. A quick-input annotation may contain a reading or a hint;
+it is not part of the committed string.
+
+Schema 3 appends a signed 32-bit preedit caret after all candidates. Offsets
+count characters in the displayed Pinyin, not bytes in the original key
+sequence. Earlier results and a value of -1 place the cursor at the end.
+Fcitx 5 converts the offset to UTF-8 bytes.
 
 Display kind is a one-byte enum with the following wire values:
 
@@ -192,9 +199,9 @@ ends polling, whether the model accepted a completion or abstained. Adapters
 use a bounded polling interval and discard the request after focus loss,
 context reset, generation change, timeout, or transport failure.
 
-## Engine State Schema 12
+## Engine State Schema 13
 
-The current state payload is schema 12:
+The current state payload is schema 13:
 
 | Order | Type | Field |
 | ---: | --- | --- |
@@ -214,11 +221,14 @@ The current state payload is schema 12:
 | 14 | `u8` | First/last character: 0 off, 1 brackets, 2 minus/equal, 3 comma/period, 4 semicolon/apostrophe |
 | 15 | `u8` | Bit 0: mixed Wubi 86/full Pinyin; bit 1: Wubi context order. Other bits reserved. |
 | 16 | `u8` | Learn and offer repeated continuations (0 off, 1 on). Earlier schemas default to on. |
+| 17 | `u8` | Bit 0: emoji candidates; bit 1: expanded Double Pinyin display. Other bits reserved. |
 
 One shortcut is `u16 key_code`, `u8` Shift/Ctrl/Alt mask, and a `u8 disabled`
 boolean (0 or 1). A disabled shortcut retains its validated chord but neither
 matches input nor conflicts with active shortcuts. Duplicate active or unsafe
-shortcuts and a Tab paging/completion conflict are rejected.
+shortcuts and a Tab paging/completion conflict are rejected. A standalone Ctrl (0x11,
+no modifiers) is valid only for switching input mode. Ctrl and Shift taps
+are resolved on release; an intervening key cancels the tap.
 
 State decoders remain backward-compatible: schema 1 carries the first four
 bytes, schema 2 adds fuzzy rules, and schema 3 adds paging/completion and five
@@ -239,6 +249,8 @@ flags. Older frames select Pinyin with Wubi context ordering enabled for
 future use. Wubi requires simplified Chinese and full Pinyin. Duplicate
 physical punctuation pairs are invalid; the settings UI and controller
 resolve them in paging, second/third, first/last order before sending.
+Schema 12 adds input memory. Schema 13 adds display flags: earlier payloads
+enable emoji and keep the original Double Pinyin codes.
 Layout is presentation-only: it does not change engine ranking or reset a
 composition. Older schemas must not carry new
 flags or trailing data. Other payload types, except engine results, remain
@@ -254,9 +266,11 @@ frameworks. Changes that alter input interpretation clear active compositions.
 lists out of the compact state queried during typing. Their payload is a
 little-endian `u32` state-byte count, the existing state payload (at most 1,024
 bytes), and UTF-8 JSON occupying the remaining frame. The JSON is an ordered
-array of `[shortcut, text]` pairs, limited to 1,024 entries, 32 ASCII letters
+array of `[shortcut, text]` or `[shortcut, text, as_candidate]` entries, limited to 1,024 entries, 32 ASCII letters
 per shortcut and 4,096 UTF-16 units per text. JSON is limited to 16 MiB minus
 1,024 bytes; malformed input is rejected before any preferences are changed.
+The optional boolean defaults to false. Only single-line phrases without
+tabs, up to four characters, can also take the first candidate slot.
 
 `set_state` preserves stored custom phrases, including requests from older
 clients. Only `set_preferences` replaces them. The CLI reads phrase JSON on

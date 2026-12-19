@@ -1,10 +1,10 @@
 # Dictionary And Ranking Boundary
 
-Cassotis IME for Linux v2.11.0 uses the v2.11.0 releases of
+Cassotis IME for Linux v2.12.0 uses the v2.12.0 releases of
 [Cassotis IME](https://github.com/shenmin/cassotis-ime) and
 [Cassotis Lexicon](https://github.com/shenmin/cassotis-lexicon).
-The frozen releases are [v2.11.0](https://github.com/shenmin/cassotis-ime/releases/tag/v2.11.0)
-(engine) and [v2.11.0](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.11.0)
+The frozen releases are [v2.12.0](https://github.com/shenmin/cassotis-ime/releases/tag/v2.12.0)
+(engine) and [v2.12.0](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.12.0)
 (lexicon).
 Base dictionaries are read-only. Learning, preferences, and completion feedback
 are stored separately in a per-user SQLite database shared by IBus and Fcitx 5.
@@ -13,34 +13,39 @@ are stored separately in a per-user SQLite database shared by IBus and Fcitx 5.
 
 - Current schema: `24`; minimum readable schema: `18`.
 - Simplified database SHA-256:
-  `4e64ddc943019fc3a9857a15ef1fa2fe23d607f30dc79e580a70a94df2e31085`.
+  `467855a6b304cb0e68939a9c3f53ba40437a13a7396c985e10ca35326a7def92`.
 - Traditional database SHA-256:
-  `6647b73c446af7d1d6aa52b7320e3a9ef2593cad7004f56715a0cbc57baaeb22`.
-- Simplified base: 272,328 rows, including 24,163 single-character rows and
-  248,165 multi-character rows.
-- Traditional base: 275,085 rows, including 24,353 single-character rows and
-  250,732 multi-character rows.
-- Simplified/traditional short-query promotion rows: 1,644 / 1,900.
-- Simplified/traditional word-frequency rows: 209,683 / 211,558.
-- Simplified/traditional conversation-frequency rows: 113,121 / 113,800.
-- Simplified/traditional LM-transition rows: 904,783 / 833,713.
+  `41a62f060ccf952fb284662528f7099ce859b074aa42e2865843381617cee644`.
+- Simplified base: 276,919 rows, including 24,163 single-character rows and
+  252,756 multi-character rows.
+- Traditional base: 279,700 rows, including 24,353 single-character rows and
+  255,347 multi-character rows.
+- Simplified/traditional short-query promotion rows: 991 / 1,309.
+- Simplified/traditional word-frequency rows: 214,204 / 216,096.
+- Simplified/traditional conversation-frequency rows: 117,136 / 117,827.
+- Simplified/traditional LM-transition rows: 904,782 / 833,713.
 - Simplified/traditional completion-competition rows: 42,453 / 42,448.
 - Simplified/traditional completion pair-audit rows: 4,379 / 4,379.
 - Simplified long-completion recall: 103,407 rows, including 41,244 visible paths.
 - Traditional long-completion recall: 98,276 rows, including 38,302 visible paths.
 
-The separate `wubi86_table.txt` contains 129,839 code entries; it is not a SQLite table and is not counted above. It is loaded only for the Wubi 86 mixed scheme. Set `CASSOTIS_WUBI_TABLE` to override its path. Its SHA-256 is `71232d0e77edf7a5765866110cefb42322885e213d2c38aac810013d53c05ae4`.
+The separate `wubi86_table.txt` contains 129,837 code entries; it is not a SQLite table and is not counted above. It is loaded only for the Wubi 86 mixed scheme. Set `CASSOTIS_WUBI_TABLE` to override its path. Its SHA-256 is `bff27e96f957d5c033759bb04d648e2404ee392748934e5d77f2ab0d4873d6c2`.
+
+Stroke and component lookup use `shape_input_sc.txt` and `shape_input_tc.txt`.
+Emoji candidates use `emoji_sc.txt` and `emoji_tc.txt`. Override the paths with
+`CASSOTIS_SHAPE_TABLE`, `CASSOTIS_SHAPE_TABLE_TC`, `CASSOTIS_EMOJI_TABLE` or
+`CASSOTIS_EMOJI_TABLE_TC`. Neither kind of entry is counted in the databases.
 
 These are database row counts, including distinct readings of the same text,
 not counts of unique words. The schema version is stored in
 `meta(key = 'schema_version')`. SQLite text is UTF-8.
 
 Older supported schemas remain readable with their available optional signals;
-they do not provide the complete v2.11.0 behavior. Release dictionaries must
+they do not provide the complete v2.12.0 behavior. Release dictionaries must
 include nonempty short-query promotion, word-frequency and conversation-frequency tables as well as
 all other required data. Staging rejects missing tables or active journals.
 Promotion entries are checked against the corresponding words and base weights
-so a stale promotion file cannot silently change ranking.
+for dictionary compatibility. The runtime no longer promotes these entries.
 
 ## Dictionary Signals
 
@@ -50,7 +55,7 @@ so a stale promotion file cannot silently change ranking.
 | Segmented paths | Query-path priors and word transitions |
 | Statistical language evidence | Forward and reverse character n-grams |
 | Popularity | Text and substring popularity priors |
-| Short exact input | Dictionary-backed no-context promotion, general-text and conversation word frequencies |
+| Short exact input | Dictionary weights without context; character n-grams, reading shares and word frequencies with context |
 | One-key completion | Exact-prefix lookup, transitions, priors, competition, pair audits, and expanded long-completion recall |
 
 Exact, alias, abbreviated-pinyin, prefix, segmented-path, and completion
@@ -129,7 +134,8 @@ candidates do not expose a delete control.
 
 An exact custom shortcut takes priority over predictive completion. It matches
 the raw keystrokes, independent of the selected Pinyin scheme, and commits the
-configured text literally without learning. These entries are settings rather
+configured text literally without learning. An eligible single-line phrase
+can also take the first candidate slot when enabled. These entries are settings rather
 than dictionary words; see [Custom Phrases](../CONFIGURATION.md#custom-phrases).
 
 Completion does not reorder the ordinary candidates. A complete prefix of at
