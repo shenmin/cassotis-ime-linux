@@ -313,7 +313,7 @@ public:
 
     std::string subModeLabelImpl(const fcitx::InputMethodEntry &,
                                  fcitx::InputContext &) override {
-        return state_.input_mode == CASSOTIS_INPUT_ENGLISH ? "英" : "中";
+        return state_.input_mode == CASSOTIS_INPUT_ENGLISH ? "言英" : "言中";
     }
     std::string subModeIconImpl(const fcitx::InputMethodEntry &,
                                 fcitx::InputContext &) override {

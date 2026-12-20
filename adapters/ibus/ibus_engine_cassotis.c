@@ -118,14 +118,14 @@ static IBusProperty *new_property(const gchar *key,
                              state, sub_properties);
 }
 
-/* GNOME Shell reads InputMode's symbol; icon-based panels read its icon. */
+/* GNOME Shell accepts at most two graphemes in the InputMode symbol. */
 static IBusProperty *input_mode_property(const CassotisIbusEngine *self)
 {
     const gboolean english = self->state.input_mode == CASSOTIS_INPUT_ENGLISH;
     IBusProperty *mode = new_property(
         CASSOTIS_PROP_INPUT_MODE, PROP_TYPE_NORMAL, english ? "英文" : "中文",
         english ? "切换到中文" : "切换到英文", PROP_STATE_UNCHECKED, NULL);
-    ibus_property_set_symbol(mode, ibus_text_new_from_string(english ? "英" : "中"));
+    ibus_property_set_symbol(mode, ibus_text_new_from_string(english ? "言英" : "言中"));
     ibus_property_set_icon(mode, english ? "input-keyboard" : "cassotis-ime");
     return mode;
 }

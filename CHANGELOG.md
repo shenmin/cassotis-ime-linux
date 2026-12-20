@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.12.0 - Unreleased
+## 2.12.0 - 2026-12-20
 
 - Edit uncommitted Pinyin in place, display expanded Double Pinyin syllables and place short custom phrases first.
 - Look up characters by stroke or component, show readings and optionally offer emoji after matching words.
