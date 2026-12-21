@@ -305,7 +305,7 @@ From v2.0.0 onward, accuracy and latency come from the same deadline-free run; v
 | `v0.8.0` | x86_64 | 61860/65000 (95.17%) | 63549/65000 (97.77%) | 9596/11728 (81.82%) | 10775/11728 (91.87%) | 11.819 | 9 | 29 | 73 |
 | `v0.8.0` | aarch64 | 61860/65000 (95.17%) | 63549/65000 (97.77%) | 9596/11728 (81.82%) | 10775/11728 (91.87%) | 6.552 | 5 | 16 | 36 |
 
-The table reports results with preceding context; the contested subset contains 11,685 cases with more than one target for the same Pinyin. Without context, both architectures matched 60,916 of 65,000 targets at Top1 and 63,680 at Top2. See the [full results and changes from v2.11.0](BENCHMARK.md#v2120-native-measurements).
+The table reports results with preceding context; the contested subset contains 11,685 cases with more than one target for the same Pinyin. See the [full results and changes from v2.11.0](BENCHMARK.md#v2120-native-measurements).
 
 ### One-key Completion Context Benchmark-12831
 
