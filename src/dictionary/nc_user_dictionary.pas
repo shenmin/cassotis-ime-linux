@@ -62,6 +62,7 @@ uses
     SysUtils,
     nc_config,
     nc_custom_phrases,
+    nc_program_mode,
     nc_shortcut;
 
 function ShortcutModifierMask(const shortcut: TncShortcut): Integer;
@@ -426,6 +427,8 @@ const
         '''setting.pinyin_scheme'', ''setting.dictionary_variant'', ' +
         '''setting.wubi_mixed'', ''setting.wubi_context_order'', ''setting.tab_memory'', ' +
         '''setting.emoji_candidates'', ''setting.shuangpin_full_pinyin'', ' +
+        '''setting.wubi_auto_commit'', ''setting.candidate_reading_hint'', ' +
+        '''setting.english_programs'', ''setting.remember_program_mode'', ' +
         '''setting.full_width_mode'', ' +
         '''setting.punctuation_full_width'', ' +
         '''setting.decimal_period_after_digit'', ' +
@@ -491,6 +494,13 @@ begin
                 end;
                 Continue;
             end;
+            if key_name = 'setting.english_programs' then
+            begin
+                state.english_programs := FConnection.ColumnText(statement, 1);
+                if not nc_program_list_valid(state.english_programs) then
+                    state.english_programs := c_default_english_programs;
+                Continue;
+            end;
             if key_name = 'setting.punctuation_ascii_symbols' then
             begin
                 state.punctuation_ascii_symbols := nc_normalize_punctuation_ascii_symbols(
@@ -526,6 +536,12 @@ begin
                 state.emoji_candidates := setting_value <> 0
             else if key_name = 'setting.shuangpin_full_pinyin' then
                 state.shuangpin_full_pinyin := setting_value <> 0
+            else if key_name = 'setting.wubi_auto_commit' then
+                state.wubi_auto_commit := setting_value <> 0
+            else if key_name = 'setting.candidate_reading_hint' then
+                state.candidate_reading_hint := setting_value <> 0
+            else if key_name = 'setting.remember_program_mode' then
+                state.remember_program_mode := setting_value <> 0
             else if key_name = 'setting.full_width_mode' then
                 state.full_width_mode := setting_value <> 0
             else if key_name = 'setting.punctuation_full_width' then
@@ -651,6 +667,13 @@ begin
         UTF8Decode(IntToStr(Ord(state.emoji_candidates)))) and
         ExecutePairStatement(c_upsert_setting, 'setting.shuangpin_full_pinyin',
         UTF8Decode(IntToStr(Ord(state.shuangpin_full_pinyin)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.wubi_auto_commit',
+        UTF8Decode(IntToStr(Ord(state.wubi_auto_commit)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.candidate_reading_hint',
+        UTF8Decode(IntToStr(Ord(state.candidate_reading_hint)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.remember_program_mode',
+        UTF8Decode(IntToStr(Ord(state.remember_program_mode)))) and
+        ExecutePairStatement(c_upsert_setting, 'setting.english_programs', state.english_programs) and
         ExecutePairStatement(c_upsert_setting,
         'setting.dictionary_variant', UTF8Decode(IntToStr(
         Ord(state.dictionary_variant)))) and

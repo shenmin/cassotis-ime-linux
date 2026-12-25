@@ -57,6 +57,8 @@ static inline gboolean cassotis_candidate_row_requires_vertical(
     for (index = 0; index < result->candidate_count; ++index) {
         guint32 item_cells = cassotis_candidate_display_cells(
             result->candidates[index].text);
+        if (result->candidates[index].has_reading_hint)
+            item_cells += 2 + cassotis_candidate_display_cells(result->candidates[index].comment);
         if (item_cells > CASSOTIS_HORIZONTAL_CANDIDATE_CELL_BUDGET)
             return TRUE;
         if (cells > CASSOTIS_HORIZONTAL_CANDIDATE_CELL_BUDGET -

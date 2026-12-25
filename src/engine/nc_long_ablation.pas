@@ -166,9 +166,66 @@ type
         // (c_close_entry_weight, 2026-12-18: 以下 one above 一下 had left
         // 我修一下 out of the drafts). Ablated, a cut of three words or more
         // is drafted from each word's heaviest entry alone, as before.
-        la_short_phrase_close_entry);
+        la_short_phrase_close_entry,
+        // A long input decoded as respelled by the fuzzy rules where that
+        // reads better, fuzzy pinyin off inside the decode
+        // (TncEngine.try_respell_input, 2026-12-22). Ablated, a long input
+        // takes fuzzy words span by span in its decode, as before.
+        la_long_fuzzy_respelling,
+        // A long input whose letters stop reading as syllables decoded with
+        // one key undone near there where that reads better
+        // (nc_single_edit_corrections, 2026-12-22). Ablated, it is decoded as
+        // typed, as before.
+        la_long_typo_correction,
+        // With fuzzy pinyin the short-phrase stage drafts the syllables as the
+        // fuzzy rules respell them as well (apply_short_phrase_lm,
+        // 2026-12-22). Ablated, it drafts the syllables as typed.
+        la_short_phrase_fuzzy,
+        // With fuzzy pinyin the shared LM orders a syllable's characters after
+        // a context, those fuzzy pinyin matched keeping their places
+        // (order_single_chars_by_lm, 2026-12-22). Ablated, fuzzy pinyin keeps
+        // the dictionary's order, as before.
+        la_single_char_fuzzy,
+        // With fuzzy pinyin and a context a word fuzzy pinyin matched competes
+        // with the page's first word by the shared LM
+        // (apply_fuzzy_short_word, 2026-12-22). Ablated, the words the keys
+        // spell keep the first place.
+        la_short_word_fuzzy,
+        // An input of the short-phrase stage that ends in a particle unit
+        // (ma, ba, ne, a, ya, la, o, wa or bei, with le before it or not: lema
+        // as 了吗) where the syllables before it are a dictionary entry's key
+        // takes the draft that reads them as the key's heaviest word where the
+        // choice leads it by nc_particle_unit_lead or less (2026-12-22: 吓好了吗
+        // above 下好了吗 for "xiahaolema"). Ablated, the choice stays.
+        la_short_phrase_particle_unit,
+        // The short-phrase stage leaves its phrases off the page where the
+        // gate scores its first phrase below nc_short_phrase_gate_threshold
+        // (nc_short_phrase_gate_gbdt, 2026-12-23: 句服从 for "jufucong", a
+        // phrase pieced from words that no one writes). Ablated, the stage
+        // shows its phrases as before.
+        la_short_phrase_gate,
+        // A Tab answer that goes on from a phrase the gate kept off the page
+        // leaves a completion of the dictionary's in the Tab area
+        // (dictionary_hint_gives_way, 2026-12-23: a real word is not to give
+        // way to a pieced one). Ablated, it gives way by the yields.
+        la_tab_pieced_base,
+        // Where the offline completion index of a prefix holds only tail
+        // entries and the one-key choice shows nothing, the choice is made
+        // again without them, from the dictionary's range of the prefix
+        // (TncEngine.refresh_one_key_completion, 2026-12-24: a batch's words
+        // at weight 2 had blanked the Tab hints of six prefixes). Ablated,
+        // nothing is shown there, as before.
+        la_onekey_weak_index);
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
+// How far the short-phrase stage's choice may lead the draft that reads the
+// syllables before a particle unit as their word, and that draft still goes
+// first (without and with a context; CASSOTIS_PARTICLE_UNIT=a,b sets them for
+// a run, a negative value never).
+function nc_particle_unit_lead(const with_context: Boolean): Single;
+// The log-odds below which the short-phrase stage's first phrase stays off the
+// page (CASSOTIS_PHRASE_GATE=<probability> sets it for a run).
+function nc_short_phrase_gate_threshold: Double;
 
 implementation
 
@@ -188,26 +245,57 @@ const
         'short_context_always', 'short_phrase_tail_entry',
         'long_frequency_tiebreak', 'short_phrase_fiction_name', 'single_char_reading_share',
         'short_context_skip', 'onekey_syllable_keep', 'long_refused_second',
-        'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry');
+        'tab_extend_by_gain', 'tab_own_reading', 'short_phrase_close_entry',
+        'long_fuzzy_respelling', 'long_typo_correction', 'short_phrase_fuzzy',
+        'single_char_fuzzy', 'short_word_fuzzy', 'short_phrase_particle_unit',
+        'short_phrase_gate',
+        'tab_pieced_base', 'onekey_weak_index');
 
 var
     g_ablated: array[TncLongAblation] of Boolean;
+    g_particle_unit_lead: array[Boolean] of Single = (2.0, -1.0);
+    // The probability of 0.3 as log-odds.
+    g_short_phrase_gate_threshold: Double = -0.8472978603872037;
 
 function nc_long_ablated(const stage: TncLongAblation): Boolean;
 begin
     Result := g_ablated[stage];
 end;
 
+function nc_particle_unit_lead(const with_context: Boolean): Single;
+begin
+    Result := g_particle_unit_lead[with_context];
+end;
+
+function nc_short_phrase_gate_threshold: Double;
+begin
+    Result := g_short_phrase_gate_threshold;
+end;
+
 procedure load_ablations;
 var
     name, names: string;
     stage: TncLongAblation;
+    values: TArray<string>;
+    probability: Double;
 begin
     names := UTF8Decode(GetEnvironmentVariable('CASSOTIS_LONG_ABLATE'));
     for name in names.Split([',', ';', ' ']) do
         for stage := Low(TncLongAblation) to High(TncLongAblation) do
             if SameText(Trim(name), c_names[stage]) then
                 g_ablated[stage] := True;
+    names := UTF8Decode(GetEnvironmentVariable('CASSOTIS_PARTICLE_UNIT'));
+    values := names.Split([',']);
+    if Length(values) >= 1 then
+        g_particle_unit_lead[False] := StrToFloatDef(Trim(values[0]), g_particle_unit_lead[False],
+            DefaultFormatSettings);
+    if Length(values) >= 2 then
+        g_particle_unit_lead[True] := StrToFloatDef(Trim(values[1]), g_particle_unit_lead[True],
+            DefaultFormatSettings);
+    probability := StrToFloatDef(Trim(GetEnvironmentVariable('CASSOTIS_PHRASE_GATE')), -1,
+        DefaultFormatSettings);
+    if (probability > 0) and (probability < 1) then
+        g_short_phrase_gate_threshold := Ln(probability / (1 - probability));
 end;
 
 initialization

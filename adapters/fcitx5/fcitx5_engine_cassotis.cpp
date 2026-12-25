@@ -103,6 +103,10 @@ bool statesEqual(const CassotisEngineState &left,
            left.pinyin_scheme == right.pinyin_scheme &&
            left.wubi_mixed == right.wubi_mixed &&
            left.wubi_context_order == right.wubi_context_order &&
+           left.wubi_auto_commit == right.wubi_auto_commit &&
+           left.candidate_reading_hint == right.candidate_reading_hint &&
+           left.remember_program_mode == right.remember_program_mode &&
+           strcmp(left.english_programs, right.english_programs) == 0 &&
            left.tab_memory == right.tab_memory &&
            left.emoji_candidates == right.emoji_candidates &&
            left.shuangpin_full_pinyin == right.shuangpin_full_pinyin &&
@@ -256,6 +260,7 @@ private:
     bool contextCreated_ = false;
     bool contextActive_ = false;
     bool desiredActive_ = false;
+    bool anonymousTerminal_ = false;
     bool hasSurrounding_ = false;
     bool surroundingDirty_ = false;
     std::string surroundingText_;
@@ -263,6 +268,7 @@ private:
     int pageIndex_ = 0;
     guint32 renderedCandidateCount_ = 0;
     bool renderedRawCandidate_ = false;
+    bool showingSymbols_ = false;
     CassotisCandidateSelectionKind selectionKind_ = CASSOTIS_SELECTION_DIGITS;
     bool resultPollPending_ = false;
     unsigned int resultPollAttempts_ = 0;
@@ -361,6 +367,7 @@ private:
     fcitx::SimpleAction fuzzyAction_;
     fcitx::SimpleAction fuzzyEnabledAction_;
     fcitx::SimpleAction settingsAction_;
+    fcitx::SimpleAction symbolsAction_;
     fcitx::Menu schemeMenu_;
     fcitx::Menu fuzzyMenu_;
     std::array<fcitx::SimpleAction, kSchemeCount> schemeActions_;
@@ -444,16 +451,20 @@ bool CassotisFcitxState::synchronizeContext() {
         }
         surroundingDirty_ = false;
     }
-    if (contextActive_ != desiredActive_) {
+    const bool anonymousTerminal = inputContext_->program().empty() &&
+        inputContext_->capabilityFlags().test(fcitx::CapabilityFlag::Terminal);
+    if (contextActive_ != desiredActive_ ||
+        (desiredActive_ && anonymousTerminal_ != anonymousTerminal)) {
         ++generationId_;
-        if (!cassotis_client_set_active(engine_->client(), contextId_,
-                                        generationId_, desiredActive_,
-                                        &error)) {
+        if (!cassotis_client_set_active_program(engine_->client(), contextId_,
+                generationId_, desiredActive_,
+                anonymousTerminal ? "@terminal" : inputContext_->program().c_str(), &error)) {
             markContextLost();
             logClientError("set active state failed", error);
             return false;
         }
         contextActive_ = desiredActive_;
+        anonymousTerminal_ = anonymousTerminal;
         if (!contextActive_) {
             hasSurrounding_ = false;
             surroundingCursor_ = 0;
@@ -507,6 +518,7 @@ void CassotisFcitxState::refreshSurrounding() {
 void CassotisFcitxState::clearUI() {
     renderedCandidateCount_ = 0;
     renderedRawCandidate_ = false;
+    showingSymbols_ = false;
     inputContext_->inputPanel().reset();
     inputContext_->updatePreedit();
     inputContext_->updateUserInterface(
@@ -567,6 +579,10 @@ void CassotisFcitxState::renderResult(CassotisEngineResult *result) {
     const guint32 wrapCells = cassotis_candidate_wrap_cells(
         result, engine_->state_.candidate_layout);
     panel.reset();
+    showingSymbols_ = result->symbol_panel;
+    if (showingSymbols_) {
+        panel.setAuxUp(fcitx::Text(result->query_text));
+    }
 
     if (result->commit_text && *result->commit_text) {
         inputContext_->commitString(result->commit_text);
@@ -618,7 +634,7 @@ void CassotisFcitxState::renderResult(CassotisEngineResult *result) {
         for (guint32 index = 0; index < result->candidate_count; ++index) {
             const auto &candidate = result->candidates[index];
             const bool showComment = !engine_->state_.wubi_mixed || candidate.has_wubi_hint ||
-                                     candidate.has_quick_hint;
+                                     candidate.has_quick_hint || candidate.has_reading_hint;
             std::string comment = showComment && candidate.comment ? candidate.comment : "";
             if (engine_->state_.debug_mode &&
                 candidate.has_dictionary_weight) {
@@ -692,7 +708,9 @@ bool CassotisFcitxState::processKey(CassotisSpecialKey specialKey,
                      << (result.error_text ? result.error_text : "");
     }
     const bool handled = result.handled;
-    if (handled) {
+    if (handled || (showingSymbols_ && !isRelease &&
+                    specialKey != CASSOTIS_KEY_SHIFT && specialKey != CASSOTIS_KEY_CONTROL &&
+                    specialKey != CASSOTIS_KEY_ALT && specialKey != CASSOTIS_KEY_SUPER)) {
         renderResult(&result);
     }
     resultPollPending_ = result.async_pending;
@@ -961,6 +979,8 @@ void CassotisFcitxEngine::activate(const fcitx::InputMethodEntry &entry,
     inputContext->statusArea().addAction(fcitx::StatusGroup::InputMethod,
                                          &fuzzyAction_);
     inputContext->statusArea().addAction(fcitx::StatusGroup::InputMethod,
+                                         &symbolsAction_);
+    inputContext->statusArea().addAction(fcitx::StatusGroup::InputMethod,
                                          &settingsAction_);
     updateStatus(inputContext);
 }
@@ -1213,6 +1233,14 @@ void CassotisFcitxEngine::initializeActions() {
             changed.full_width_mode = !changed.full_width_mode;
             setState(changed, inputContext);
         });
+    symbolsAction_.setShortText("符号大全");
+    symbolsAction_.setIcon("accessories-character-map");
+    symbolsAction_.connect<fcitx::SimpleAction::Activated>(
+        [this](fcitx::InputContext *ic) {
+            if (ic && !isSensitive(ic)) {
+                stateFor(ic)->processKey(CASSOTIS_KEY_SYMBOL_PANEL, 0, 0, false, false, "");
+            }
+        });
     settingsAction_.setShortText("设置");
     settingsAction_.setLongText("言泉输入法设置");
     settingsAction_.setIcon("preferences-system");
@@ -1286,6 +1314,7 @@ void CassotisFcitxEngine::initializeActions() {
     uiManager.registerAction("cassotis-fuzzy-pinyin", &fuzzyAction_);
     uiManager.registerAction("cassotis-fuzzy-enabled",
                              &fuzzyEnabledAction_);
+    uiManager.registerAction("cassotis-symbols", &symbolsAction_);
     uiManager.registerAction("cassotis-settings", &settingsAction_);
     for (std::size_t index = 0; index < kSchemeCount; ++index) {
         uiManager.registerAction(

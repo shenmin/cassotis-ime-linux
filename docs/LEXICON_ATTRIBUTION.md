@@ -19,7 +19,7 @@ copyright 2010 SUN Haifeng; the installed notice is
 
 The simplified and traditional `shape_input_*.txt` files are derived from
 Wiktionary stroke orders, CNS11643, BabelStone IDS and kfcd/chaizi. See
-[the lexicon attribution](https://github.com/shenmin/cassotis-lexicon/blob/v2.12.0/attribution/ATTRIBUTION.md)
+[the lexicon attribution](https://github.com/shenmin/cassotis-lexicon/blob/v2.13.0/attribution/ATTRIBUTION.md)
 for the source revisions, and the distributed `third-party/shape_input/NOTICE.txt`
 and `CHAIZI-LICENSE.txt` for attribution and terms.
 

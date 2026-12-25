@@ -49,6 +49,12 @@ gboolean cassotis_client_reset_context(CassotisClient *client,
                                        guint64 context_id,
                                        guint64 generation_id,
                                        GError **error);
+gboolean cassotis_client_set_active_program(CassotisClient *client,
+                                            guint64 context_id,
+                                            guint64 generation_id,
+                                            gboolean active,
+                                            const gchar *program,
+                                            GError **error);
 gboolean cassotis_client_set_active(CassotisClient *client,
                                     guint64 context_id,
                                     guint64 generation_id,

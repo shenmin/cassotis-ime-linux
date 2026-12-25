@@ -28,7 +28,7 @@
 
 Cassotis IME for Linux (言泉输入法 Linux 版) is an experimental Chinese Pinyin input method for Linux desktops. Native IBus and Fcitx 5 adapters connect to a shared Free Pascal engine service ported from [Cassotis IME for Windows](https://github.com/shenmin/cassotis-ime), paired with dictionaries built from [Cassotis Lexicon](https://github.com/shenmin/cassotis-lexicon). Candidate ranking runs locally on the CPU using an in-house character-level language model. There are no ads, bundled programs, or telemetry: dictionaries, settings, and user learning data remain on the local machine.
 
-Version 2.12.0 aligns with Cassotis IME for Windows and Cassotis Lexicon v2.12.0. Release highlights are summarized in the [version history](#version-history) below, full change notes are in the [changelog](CHANGELOG.md), and prebuilt packages are published under [Releases](https://github.com/shenmin/cassotis-ime-linux/releases).
+Version 2.13.0 aligns with Cassotis IME for Windows and Cassotis Lexicon v2.13.0. Release highlights are summarized in the [version history](#version-history) below, full change notes are in the [changelog](CHANGELOG.md), and prebuilt packages are published under [Releases](https://github.com/shenmin/cassotis-ime-linux/releases).
 
 Current goals:
 - Track each Windows engine release and verify cross-platform parity on shared benchmarks.
@@ -43,23 +43,26 @@ The Chinese name **言泉** (*Yanquan*, "Spring of Words") echoes the imagery of
 ## Features
 - **IBus and Fcitx 5.** Both adapters connect to a single shared engine service and use the same settings, dictionaries, and learned vocabulary. Only one framework should be active per desktop session.
 - **Candidate panel.** Candidates are rendered natively by IBus or Fcitx 5 using the active desktop theme; each page displays 3 to 9 candidates (9 by default) and supports paging via `-/+`, `[/]`, `,/.`, or `Shift+Tab/Tab`. Appearance settings offer automatic, fixed vertical, or fixed horizontal layout; see [Candidate Layout](CONFIGURATION.md#candidates).
+- **Per-application input modes.** Start in English in listed terminals and return to the previous mode in your editor. Edit the list or remember each program's mode when the framework supplies its name.
 - **English recognition.** In Chinese full-Pinyin half-width mode, known English words and proper nouns (`pro`, `markdown`, `Effie`), mixed-case inputs, and previously committed raw letter strings appear as an unnumbered candidate ahead of numbered Chinese candidates. When the input has no full-word Chinese reading, the English candidate is selected by default so `Space` commits it directly; when a Chinese reading exists (`bug`, `mac`), the language model scores the English token against Chinese candidates in context. Numbered Chinese shortcuts remain unchanged, and raw English commits are not recorded in the Chinese user dictionary. Enabled by default and configurable in Settings; Double Pinyin retains standard Chinese decoding.
 - **One-key completion.** Press `Tab` (or the configured backtick) to take a hint, or hold Shift with that key to take only its first word. Hints can appear mid-syllable using the text before the caret; a hint identical to the first candidate is hidden without changing what Tab commits. Typing memory can be turned off in Settings.
 - **Addresses in Chinese mode.** Type an email address or URL without switching modes. Address punctuation stays ASCII, Space commits the address as typed, and Tab can accept a suggested domain. Address commits do not train the Chinese user dictionary.
 - **Poetry completion.** Typing the opening of an indexed classical verse completes the full line; finishing an entire line can suggest the next line of the poem with punctuation.
 - **Long sentences.** Lexicon-constrained path search constructs full-sentence candidates (for example `womenjintian` → `我们今天`) while keeping prefix words and single characters selectable for step-by-step commitment. The language model ranks full-sentence candidates and applies context-aware homophone repair against the typed Pinyin and preceding text.
+- **Fuzzy Pinyin and typo correction.** Context-aware ranking stays active with fuzzy rules enabled. If a long input cannot be segmented, the engine can repair a missing, extra, substituted or transposed key. Select a prefix and use Backspace to recover the original input.
 - **Short words.** Without context, dictionary weights order homophones. With context, the language model combines word frequency and reading shares to disambiguate them. Learned preferences and fixed first choices still apply.
 - **Traditional input.** Candidates and committed text use Taiwan traditional character forms. Internally, language-model scoring and background completion evaluate simplified equivalents so traditional character forms are not penalized during ranking.
 - **Short phrases.** Three- to five-syllable inputs absent from the dictionary (for example `jiuguize` → `旧规则`) are assembled from base dictionary words, ranked as complete clauses by the language model using preceding context, and checked for homophone errors. Non-top phrase selections are recorded in the user dictionary.
 - **Pinyin schemes.** Full Pinyin, initial-letter abbreviations (`jt` → `今天`), and seven Double Pinyin layouts (Microsoft, Xiaohe, Ziranma, Sogou, Ziguang, Pinyin Jiajia, and Zhineng ABC) share candidate ranking and user learning data. Eleven fuzzy-Pinyin pairs can be toggled individually. `lue`/`nue` are accepted for `lve`/`nve` and `jv`/`qv`/`xv` for `ju`/`qu`/`xu`; an apostrophe separates syllables by default.
 - **Edit Pinyin.** Move by syllable with Left/Right, by letter with `Ctrl+Left/Right`, or to either end with `Home`/`End`. Insert or delete in place. Select candidates with `Shift+Left/Right` or Up/Down. Double Pinyin can display expanded syllables.
-- **Wubi 86 with full Pinyin.** Choose the optional mixed scheme to type either a Wubi code (`wq` → `你`) or a full-Pinyin word without switching. Ambiguous codes wait for selection; eligible unique four-key codes commit automatically. Available in simplified Chinese.
+- **Wubi 86 with full Pinyin.** Choose the optional mixed scheme to type either a Wubi code (`wq` → `你`) or a full-Pinyin word without switching. Ambiguous codes wait for selection; eligible unique four-key codes commit automatically by default. Turn this off in the Keys settings. Available in simplified Chinese.
 - **Candidate shortcuts.** Assign different punctuation pairs to paging, second/third selection and extracting the first/last character. Settings lists only available pairs. See [Selection Keys](CONFIGURATION.md#secondthird-selection-keys).
 - **Dictionaries and learning.** Simplified and traditional base dictionaries are kept separate from the user dictionary. Learned entries adapt to the active simplified or traditional mode via OpenCC; highlight a learned candidate and press `Ctrl+Delete` to delete it.
 - **Document-local adaptation.** Surrounding text supplied by the application is kept in memory for the active input context, not saved as a document. The separate typing-memory option stores counts of repeated short character sequences in the local user dictionary.
 - **Learned words.** In Advanced, import personal typing frequencies, export learned words, or search by text or pinyin and forget selected readings without penalizing the base dictionary. IBus and Fcitx 5 use the same user database. See [Personal word frequencies](CONFIGURATION.md#importing-word-frequencies).
 - **Quick input.** Supports `ufh` symbols, `uxh` numbered markers, `usx` mathematical symbols, `ujt` arrows, `udw` units, `ubd` Chinese punctuation, and `urq` for the current date, time, and weekday; `i123.45` and `v123.45` format Chinese numerals and uppercase currency amounts. Double Pinyin and Wubi mixed input enter these modes with `Shift+U/I/V`. See [Quick Input](CONFIGURATION.md#quick-input).
-- **Strokes, components and emoji.** Type `uhs` for 十 or `uniuniuniu` for 犇. Candidates include pronunciations. Emoji candidates are enabled by default and can be turned off under General.
+- **Symbol picker.** Open it from the input method menu or type `u` and press the completion key (start with `Shift+U` in Double Pinyin and mixed Wubi). Move between categories with Up/Down, select with Left/Right, and click or press Space or Enter to insert repeatedly. Press Esc to close.
+- **Strokes, components and emoji.** Type `uhs` for 十 or `uniuniuniu` for 犇. Candidates include pronunciations. Emoji candidates are enabled by default and can be turned off under General. Optional reading hints also cover rare Wubi characters and fuzzy-only single-character matches.
 - **Chinese punctuation.** In Chinese punctuation with half-width input, a period typed immediately after digits outputs a decimal point, and symbols kept half-width can be customized in Settings; the default Markdown preset keeps ``-#*+_=`~[]<>|@`` half-width while commas, periods, parentheses, and quotation marks stay Chinese.
 - **Settings.** In the GTK sidebar, **Keys** configures paging, candidate selection and completion. **Shortcuts** configures actions such as switching input mode; each can be disabled without losing its binding.
 - **Custom phrases.** Expand shortcuts into literal phrases, addresses or multiline text with the completion key. Single-line phrases up to four characters can also be placed first and committed with Space.
@@ -85,7 +88,7 @@ Download the `.deb` matching your system architecture, verify its SHA-256 checks
 
 ```bash
 arch="$(dpkg --print-architecture)"  # amd64 or arm64
-package="cassotis-ime_2.12.0_${arch}.deb"
+package="cassotis-ime_2.13.0_${arch}.deb"
 sha256sum "${package}"
 sudo apt install "./${package}"
 ```
@@ -112,10 +115,10 @@ Download the portable archive matching `uname -m` (`x86_64` or `aarch64`) and ve
 
 ```bash
 arch="$(uname -m)"  # x86_64 or aarch64
-archive="cassotis-ime-linux-2.12.0-${arch}.tar.gz"
+archive="cassotis-ime-linux-2.13.0-${arch}.tar.gz"
 sha256sum "${archive}"
 tar -xzf "${archive}"
-cd "cassotis-ime-linux-2.12.0-${arch}"
+cd "cassotis-ime-linux-2.13.0-${arch}"
 ./install.sh --user --check &&
 ./install.sh --user
 ```
@@ -197,7 +200,7 @@ Base dictionaries are schema-24 SQLite databases built from [Cassotis Lexicon](h
 - base word lists: `dict_unihan_sc.txt`, `dict_unihan_tc.txt`, `dict_clean_sc.txt`, `dict_clean_tc.txt`
 - corpus-derived statistical tables: word-transition priors, completion priors, general-corpus word frequencies, conversational word frequencies, and character n-gram scores
 
-The v2.12.0 dictionaries contain 276,919 simplified and 279,700 traditional reading records (including 24,163 and 24,353 single-character records; polyphonic entries store one record per reading). General word-frequency tables cover 214,204 simplified and 216,096 traditional surface forms, and conversational frequency tables cover 117,136 and 117,827 forms. Both dictionaries include curated classical poetry verses and audited polyphonic readings, with Taiwan traditional character standards applied consistently across traditional word lists and ranking tables. User learning data is stored in `~/.local/share/cassotis-ime/user_dict.db`; at startup, the engine prefers base dictionaries paired with the running installation over leftover copies from other install paths. Database schema details and path-override environment variables are documented in [docs/DICTIONARY.md](docs/DICTIONARY.md).
+The v2.13.0 dictionaries contain 279,561 simplified and 282,342 traditional reading records (including 24,163 and 24,353 single-character records; polyphonic entries store one record per reading). General word-frequency tables cover 216,766 simplified and 218,658 traditional surface forms, and conversational frequency tables cover 119,339 and 120,030 forms. Both dictionaries include curated classical poetry verses and audited polyphonic readings, with Taiwan traditional character standards applied consistently across traditional word lists and ranking tables. User learning data is stored in `~/.local/share/cassotis-ime/user_dict.db`; at startup, the engine prefers base dictionaries paired with the running installation over leftover copies from other install paths. Database schema details and path-override environment variables are documented in [docs/DICTIONARY.md](docs/DICTIONARY.md).
 
 ## Models and Ranking
 
@@ -209,14 +212,14 @@ The v2.12.0 dictionaries contain 276,919 simplified and 279,700 traditional read
 - **Memory footprint.** In v2.0.0 tests, resident memory (RSS) of `cassotis-engine` settled at ~311 MiB on `x86_64` and ~320 MiB on `aarch64` after model load and 5 seconds of idle time, compared with ~437 MiB in v1.0.0 (which carried the separate neural models of Windows v1.31.0). These figures are historical post-idle RSS measurements rather than benchmark peak RSS.
 
 ### Decision Models and Lexicon Signals
-- Six lightweight gradient-boosted decision trees combine language-model scores with lexical evidence. They rank long sentences, decide whether to apply a homophone correction, rank short words with context, score context details, and select one-key completions and Tab continuations. The trees are compiled into the engine and require no additional inference sessions.
+- Seven lightweight gradient-boosted decision trees combine language-model scores with lexical evidence. They rank long sentences, decide whether to apply a homophone correction, rank short words with context, score context details, filter unlikely phrases, and select one-key completions and Tab continuations. The trees are compiled into the engine and require no additional inference sessions.
 - Three compact structural rankers guide lattice pruning during long-sentence search and pre-rank the complete-sentence candidate pool.
 - Corpus-derived SQLite tables provide lexical priors alongside neural scores: word transitions, completion priors, character n-gram scores, and word frequencies from both general prose and everyday conversation.
 
 ### Ranking by Input Path
 - **Long sentences.** Lexicon-constrained lattice search builds full-sentence candidates, using two structural rankers for beam pruning and a third to order the candidate pool. The language model scores the top candidates, and the long-sentence GBDT selects the first and second choices. Ranking and homophone repair read up to 64 preceding characters in the current sentence. A close alternative can appear as another full-sentence candidate. Active across simplified/traditional modes and Full/Double Pinyin; user dictionary entries and exact full-query dictionary words are never rewritten.
 - **Short words.** Without context, dictionary weights replace both the promotion lookup and short-word neural scoring. With context, the ranker uses character n-gram scores and can compute both views of a word in one model call.
-- **Out-of-dictionary phrases.** Three- to five-syllable inputs absent from both the base and user dictionaries are segmented into candidate multi-word drafts, scored by the language model for standalone clause fluency, and passed through Pinyin-conditioned homophone repair. Active in Double Pinyin and traditional mode as well; fuzzy Pinyin and explicit `'` syllable separators use their standard segmented candidate paths.
+- **Out-of-dictionary phrases.** Three- to five-syllable inputs absent from both the base and user dictionaries are segmented into candidate multi-word drafts, scored by the language model for standalone clause fluency, and passed through Pinyin-conditioned homophone repair. A decision tree filters unlikely combinations. This also works in Double Pinyin, traditional Chinese and fuzzy Pinyin. Explicit `'` separators still constrain syllable boundaries.
 - **English vs. Chinese readings.** When typed letters also match a valid Chinese word reading, a single contextual language-model call compares the raw letter string against the leading full-word Chinese candidates on the first page, placing the English token first only when it holds a clear margin.
 - **One-key completion.** Dictionary prefix and strong-transition completions appear immediately; an asynchronous background pass reranks a broader set of dictionary words with the language model and replaces the displayed hint only when confidence improves clearly.
 - **Long-sentence `Tab` continuation.** The language model predicts upcoming characters and evaluates candidate word completions and next-phrase continuations; the `Tab` continuation GBDT selects one continuation or suppresses low-confidence hints.
@@ -230,10 +233,10 @@ The v2.12.0 dictionaries contain 276,919 simplified and 279,700 traditional read
 
 ## Benchmarks
 
-The `v2.12.0` rows are native measurements of this engine and dictionary. Earlier rows retain their original results. The four full-query benchmarks use eight model threads; the incremental Tab replay uses four. All wait for the model without a wall-clock timeout; deterministic search budgets are unchanged. See [Compatibility](COMPATIBILITY.md) for framework and installation coverage.
+The `v2.13.0` rows are native measurements of this engine and dictionary. Earlier rows retain their original results. The four full-query benchmarks use eight model threads; the incremental Tab replay uses four. All wait for the model without a wall-clock timeout; deterministic search budgets are unchanged. See [Compatibility](COMPATIBILITY.md) for framework and installation coverage.
 Test methodology, corpus provenance, and scoring rules are detailed in [BENCHMARK.md](BENCHMARK.md) ([Chinese](BENCHMARK.CN.md)). Benchmark cases match Cassotis IME for Windows, sampled from the developer's novel [**Elegance in Timelessness** (永恒的舞动)](https://www.qidian.com/book/1037259117/) and strictly excluded from all training data.
 
-Measured 2026-12-19 to 2026-12-20 (UTC+8) on two 8-vCPU Ubuntu 26.04.1 VMs: x86_64 with 16 GiB RAM on Intel Core i5-12600K and aarch64 with 8 GiB on Apple silicon. The cases and scoring rules are unchanged from v2.11.0. Results are for Pinyin with Wubi disabled. Times are in milliseconds.
+Measured 2026-12-25 to 2026-12-26 (UTC+8) on two 8-vCPU Ubuntu 26.04.1 VMs: x86_64 with 16 GiB RAM on Intel Core i5-12600K and aarch64 with 8 GiB on Apple silicon. Since v2.12.0, 19 long sentences have corrected erhua readings. Scoring is unchanged. Results are for Pinyin with Wubi disabled. Times are in milliseconds.
 
 Installed builds retain the production 100 ms foreground and 120 ms background timeouts. Deadline-free benchmark scores do not imply identical output under production timeouts (for instance, an earlier timed `x86_64` long-sentence run recorded 37 fewer Top1 and 36 fewer Top2 hits). Complete breakdowns, timing definitions, and historical timed runs are documented in [BENCHMARK.md](BENCHMARK.md).
 
@@ -241,6 +244,8 @@ Installed builds retain the production 100 ms foreground and 120 ms background t
 
 | Version | Architecture | Top1 | Top2 | Mean (ms) | P50 (ms) | P95 (ms) | Max (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|
+| `v2.13.0` | x86_64 | 13948/16300 (85.57%) | 14854/16300 (91.13%) | 154.471 | 145 | 280 | 696 |
+| `v2.13.0` | aarch64 | 13948/16300 (85.57%) | 14854/16300 (91.13%) | 128.785 | 116 | 246 | 866 |
 | `v2.12.0` | x86_64 | 13928/16300 (85.45%) | 14832/16300 (90.99%) | 152.819 | 143 | 279 | 920 |
 | `v2.12.0` | aarch64 | 13928/16300 (85.45%) | 14832/16300 (90.99%) | 119.071 | 109 | 221 | 916 |
 | `v2.11.0` | x86_64 | 13879/16300 (85.15%) | 14795/16300 (90.77%) | 170.700 | 162 | 296 | 748 |
@@ -276,6 +281,8 @@ From v2.0.0 onward, accuracy and latency come from the same deadline-free run; v
 
 | Version | Architecture | Top1 | Top2 | Contested Top1 | Contested Top2 | Mean (ms) | P50 (ms) | P95 (ms) | Max (ms) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `v2.13.0` | x86_64 | 63504/65000 (97.70%) | 64693/65000 (99.53%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) | 8.517 | 7 | 21 | 81 |
+| `v2.13.0` | aarch64 | 63504/65000 (97.70%) | 64693/65000 (99.53%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) | 8.173 | 7 | 20 | 124 |
 | `v2.12.0` | x86_64 | 63505/65000 (97.70%) | 64694/65000 (99.53%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) | 8.212 | 7 | 20 | 75 |
 | `v2.12.0` | aarch64 | 63505/65000 (97.70%) | 64694/65000 (99.53%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) | 8.311 | 7 | 21 | 99 |
 | `v2.11.0` | x86_64 | 63500/65000 (97.69%) | 64562/65000 (99.33%) | 10534/11685 (90.15%) | 11314/11685 (96.82%) | 9.151 | 6 | 25 | 106 |
@@ -305,12 +312,14 @@ From v2.0.0 onward, accuracy and latency come from the same deadline-free run; v
 | `v0.8.0` | x86_64 | 61860/65000 (95.17%) | 63549/65000 (97.77%) | 9596/11728 (81.82%) | 10775/11728 (91.87%) | 11.819 | 9 | 29 | 73 |
 | `v0.8.0` | aarch64 | 61860/65000 (95.17%) | 63549/65000 (97.77%) | 9596/11728 (81.82%) | 10775/11728 (91.87%) | 6.552 | 5 | 16 | 36 |
 
-The table reports results with preceding context; the contested subset contains 11,685 cases with more than one target for the same Pinyin. See the [full results and changes from v2.11.0](BENCHMARK.md#v2120-native-measurements).
+The table reports results with preceding context; the contested subset contains 11,685 cases with more than one target for the same Pinyin. See the [full results and changes from v2.12.0](BENCHMARK.md#v2130-native-measurements).
 
 ### One-key Completion Context Benchmark-12831
 
 | Version | Architecture | Completion hits | Average saved keys | Keystroke stability | Key P95 (ms) | Settled P95 (ms) |
 | --- | --- | --- | --- | --- | --- | --- |
+| `v2.13.0` | x86_64 | 10630/12831 (82.85%) | 2.658 | 2213/2272 (97.40%) | 2.118 | 55.804 |
+| `v2.13.0` | aarch64 | 10630/12831 (82.85%) | 2.658 | 2213/2272 (97.40%) | 2.144 | 36.895 |
 | `v2.12.0` | x86_64 | 10632/12831 (82.86%) | 2.658 | 2213/2272 (97.40%) | 2.036 | 55.841 |
 | `v2.12.0` | aarch64 | 10632/12831 (82.86%) | 2.658 | 2213/2272 (97.40%) | 2.157 | 37.014 |
 | `v2.11.0` | x86_64 | 10595/12831 (82.57%) | 2.657 | 2233/2287 (97.64%) | 2.094 | 58.811 |
@@ -344,6 +353,8 @@ The 65,000 short-word cases expand into 12,831 completion opportunities. Since v
 
 | Version | Architecture | Local continuation hits | Predictive coverage | Total saved keys | P95 (ms) |
 | --- | --- | --- | --- | --- | --- |
+| `v2.13.0` | x86_64 | 4005/16300 (24.57%) | 16175/16300 (99.23%) | 9730 | 232 |
+| `v2.13.0` | aarch64 | 4005/16300 (24.57%) | 16175/16300 (99.23%) | 9730 | 183 |
 | `v2.12.0` | x86_64 | 3982/16300 (24.43%) | 16161/16300 (99.15%) | 9683 | 240 |
 | `v2.12.0` | aarch64 | 3982/16300 (24.43%) | 16161/16300 (99.15%) | 9683 | 186 |
 | `v2.11.0` | x86_64 | 3970/16300 (24.36%) | 16160/16300 (99.14%) | 9668 | 271 |
@@ -381,8 +392,8 @@ A replay types 1,018 sentences one key at a time and accepts correct hints to me
 
 | Architecture | Sentences | Keys saved / baseline | Correct / early hints | Tabs accepted | Key P95 (ms) | Hint P95 (ms) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| x86_64 | 1018 | 12403/35563 (34.88%) | 3873/16790 (23.07%) | 3049 | 63.261 | 90.038 |
-| aarch64 | 1018 | 12403/35563 (34.88%) | 3873/16790 (23.07%) | 3049 | 68.01 | 94.669 |
+| x86_64 | 1018 | 12399/35563 (34.86%) | 3875/16788 (23.08%) | 3052 | 63.328 | 94.538 |
+| aarch64 | 1018 | 12399/35563 (34.86%) | 3875/16788 (23.08%) | 3052 | 64.271 | 94.098 |
 
 ## Configuration
 Settings are managed by the shared engine service so IBus and Fcitx 5 stay in sync. Launch **Cassotis IME Settings** from your desktop application menu or the input framework's Cassotis menu.
@@ -447,6 +458,8 @@ Major milestones of the Linux port (corresponding Cassotis IME for Windows versi
 **v2.11.0: Completion while typing.** Tab can continue a partially typed syllable using the preceding text; Shift with the completion key accepts just the next word. Chinese mode also accepts email addresses and URLs without switching modes.
 
 **v2.12.0: Pinyin editing and character lookup.** Edit syllables before committing, look up characters by stroke or component, show emoji and expanded Double Pinyin, and pin short custom phrases. Improves short-word ordering, sentence repair and Tab suggestions. Adds a Ctrl toggle and a mode indicator.
+
+**v2.13.0: Fuzzy Pinyin and long-sentence correction.** Context and phrase ranking now work with fuzzy spellings. Repair a mistyped key, browse symbols, manage input modes by application and display reading hints. Wubi auto-commit is optional.
 
 ## License
 Program source code is licensed under GPL-3.0-only. Bundled Cassotis Lexicon database artifacts are licensed under CC BY-SA 4.0. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md), including [lexicon attribution](docs/LEXICON_ATTRIBUTION.md).

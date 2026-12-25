@@ -16,6 +16,27 @@ preserved. This verifies the installer fix, not full Fedora input-framework or
 application compatibility. It does not repair directory attributes damaged by
 an older installer; see the [system-install warning](README.md#system-installation).
 
+## v2.13.0 Validation
+
+Both Ubuntu 26.04.1 builds passed all 1,245 core tests and completed the
+five Pinyin benchmarks. See the [measurements](BENCHMARK.md#v2130-native-measurements)
+or [中文实测](BENCHMARK.CN.md#v2130-原生实测).
+
+| Architecture | Process-cold first / maximum key (ms) | Blocked-model first / maximum key (ms) |
+| --- | ---: | ---: |
+| x86_64 | 26.007 / 37.968 | 19.452 / 29.325 |
+| aarch64 | 16.129 / 62.345 | 16.266 / 26.033 |
+
+The cold trials sent 41 keys to a new process with the full input tables
+available, without dropping OS file caches. The blocked trial held back
+model loading to check that dictionary input remained responsive.
+
+Isolated IBus and Fcitx 5 sessions checked terminal mode switching and
+the native symbol picker, including repeated insertion and recent symbols.
+Program rules depend on the client identity or terminal input purpose
+reported by the framework. These tests do not cover every application or
+verify the appearance of desktop-managed panels.
+
 ## v2.12.0 Validation
 
 Both Ubuntu 26.04.1 builds completed the same five Pinyin benchmarks. See the

@@ -16,8 +16,8 @@ const
     c_ipc_engine_state_shortcuts_schema_version = 3;
     c_ipc_engine_state_debug_schema_version = 4;
     c_ipc_engine_state_decimal_schema_version = 6;
-    c_ipc_engine_state_schema_version = 13;
-    c_ipc_engine_result_schema_version = 3;
+    c_ipc_engine_state_schema_version = 14;
+    c_ipc_engine_result_schema_version = 4;
     c_ipc_payload_max_text_bytes = 1024 * 1024;
     c_ipc_payload_max_candidates = 256;
 
@@ -26,9 +26,12 @@ type
 
     TncIpcEngineState = TncEngineState;
 
-function nc_encode_set_active_payload(const active: Boolean): TBytes;
+function nc_encode_set_active_payload(const active: Boolean;
+    const program_name: string = ''): TBytes;
 function nc_try_decode_set_active_payload(const payload: TBytes;
-    out active: Boolean; out error_text: string): Boolean;
+    out active: Boolean; out error_text: string): Boolean; overload;
+function nc_try_decode_set_active_payload(const payload: TBytes;
+    out active: Boolean; out program_name, error_text: string): Boolean; overload;
 
 function nc_encode_surrounding_payload(const text: string;
     const cursor_offset: Integer): TBytes;
@@ -62,7 +65,9 @@ function nc_try_decode_error_payload(const payload: TBytes;
 implementation
 
 uses
+    Math,
     nc_config,
+    nc_program_mode,
     nc_custom_phrases,
     nc_ipc_protocol,
     nc_shortcut;
@@ -87,9 +92,11 @@ const
     c_engine_result_flag_unlabelled = $08;
     c_engine_result_flag_raw_selected = $10;
     c_engine_result_flag_first_wubi_hint = $20;
+    c_engine_result_flag_symbol_panel = $40;
     c_engine_result_known_flags = c_engine_result_flag_async_pending or
         c_engine_result_flag_exact_tail or c_engine_result_flag_letter_keys or
-        c_engine_result_flag_unlabelled or c_engine_result_flag_raw_selected or c_engine_result_flag_first_wubi_hint;
+        c_engine_result_flag_unlabelled or c_engine_result_flag_raw_selected or c_engine_result_flag_first_wubi_hint or
+        c_engine_result_flag_symbol_panel;
     c_shortcut_flag_shift = $01;
     c_shortcut_flag_control = $02;
     c_shortcut_flag_alt = $04;
@@ -519,14 +526,19 @@ begin
         Result := (Cardinal(1) shl (highest_ordinal + 1)) - 1;
 end;
 
-function nc_encode_set_active_payload(const active: Boolean): TBytes;
+function nc_encode_set_active_payload(const active: Boolean;
+    const program_name: string): TBytes;
 var
     writer: TncIpcPayloadWriter;
 begin
     writer := TncIpcPayloadWriter.Create;
     try
-        WritePayloadHeader(writer);
+        if active and (program_name <> '') then
+            WritePayloadHeaderVersion(writer, 2)
+        else
+            WritePayloadHeader(writer);
         writer.WriteBoolean(active);
+        if active and (program_name <> '') then writer.WriteString(program_name);
         Result := writer.Finish;
     finally
         writer.Free;
@@ -536,15 +548,33 @@ end;
 function nc_try_decode_set_active_payload(const payload: TBytes;
     out active: Boolean; out error_text: string): Boolean;
 var
+    program_name: string;
+begin
+    Result := nc_try_decode_set_active_payload(payload, active, program_name, error_text);
+end;
+
+function nc_try_decode_set_active_payload(const payload: TBytes;
+    out active: Boolean; out program_name, error_text: string): Boolean;
+var
     reader: TncIpcPayloadReader;
+    version: Word;
 begin
     active := False;
+    program_name := '';
     reader := TncIpcPayloadReader.Create(payload);
     try
-        Result := ReadPayloadHeader(reader) and reader.ReadBoolean(active) and
-            reader.Finish(error_text);
-        if not Result then
-            reader.Finish(error_text);
+        Result := ReadPayloadHeaderVersion(reader, version);
+        if Result and (version > 2) then
+        begin
+            reader.SetError('Unsupported IPC payload schema version');
+            Result := False;
+        end;
+        if Result then Result := reader.ReadBoolean(active);
+        if Result and (version = 2) then
+            Result := active and reader.ReadString(program_name) and
+                (program_name <> '') and nc_program_list_valid(program_name);
+        if not Result then reader.SetError('Invalid activation payload');
+        Result := reader.Finish(error_text) and Result;
     finally
         reader.Free;
     end;
@@ -694,9 +724,12 @@ begin
         raise EncIpcPayloadError.Create('Engine result has too many candidates');
     writer := TncIpcPayloadWriter.Create;
     try
-        WritePayloadHeaderVersion(writer, c_ipc_engine_result_schema_version);
+        if (engine_result.reading_hint_mask <> 0) or engine_result.symbol_panel then
+            WritePayloadHeaderVersion(writer, c_ipc_engine_result_schema_version)
+        else
+            WritePayloadHeaderVersion(writer, 3);
         writer.WriteBoolean(engine_result.handled);
-        writer.WriteUInt16(0);
+        writer.WriteUInt16(engine_result.reading_hint_mask);
         result_flags := 0;
         if engine_result.async_pending then
             result_flags := result_flags or c_engine_result_flag_async_pending;
@@ -706,6 +739,8 @@ begin
             result_flags := result_flags or c_engine_result_flag_raw_selected;
         if engine_result.first_has_wubi_hint then
             result_flags := result_flags or c_engine_result_flag_first_wubi_hint;
+        if engine_result.symbol_panel then
+            result_flags := result_flags or c_engine_result_flag_symbol_panel;
         case engine_result.selection_kind of
             csk_letters: result_flags := result_flags or c_engine_result_flag_letter_keys;
             csk_unlabelled: result_flags := result_flags or c_engine_result_flag_unlabelled;
@@ -776,7 +811,9 @@ begin
             reader.ReadUInt32(candidate_count);
         if Result and ((version > c_ipc_engine_result_schema_version) or
             ((version < 2) and ((result_flags and c_engine_result_flag_raw_selected) <> 0)) or
-            (reserved16 <> 0) or
+            ((version < 4) and (reserved16 <> 0)) or
+            ((version < 4) and ((result_flags and c_engine_result_flag_symbol_panel) <> 0)) or
+            ((reserved16 shr Min(candidate_count, Cardinal(c_max_candidate_page_size))) <> 0) or
             ((result_flags and (c_engine_result_flag_letter_keys or
                 c_engine_result_flag_unlabelled)) =
                 (c_engine_result_flag_letter_keys or c_engine_result_flag_unlabelled)) or
@@ -787,6 +824,8 @@ begin
         end;
         if Result then
         begin
+            engine_result.reading_hint_mask := reserved16;
+            engine_result.symbol_panel := (result_flags and c_engine_result_flag_symbol_panel) <> 0;
             engine_result.async_pending :=
                 (result_flags and c_engine_result_flag_async_pending) <> 0;
             engine_result.completion_is_exact_tail :=
@@ -964,6 +1003,10 @@ begin
         writer.WriteByte(Ord(state.tab_memory));
         writer.WriteByte(Ord(state.emoji_candidates) or
             (Ord(state.shuangpin_full_pinyin) shl 1));
+        writer.WriteByte(Ord(state.wubi_auto_commit) or
+            (Ord(state.candidate_reading_hint) shl 1) or
+            (Ord(state.remember_program_mode) shl 2));
+        writer.WriteString(state.english_programs);
         Result := writer.Finish;
     finally
         writer.Free;
@@ -986,7 +1029,7 @@ var
     candidate_layout: Byte;
     second_third_candidate_keys: Byte;
     select_character_keys: Byte;
-    wubi_flags, tab_memory, display_flags: Byte;
+    wubi_flags, tab_memory, display_flags, options: Byte;
     reserved: Word;
     reserved_byte: Byte;
 begin
@@ -1044,6 +1087,19 @@ begin
             Result := reader.ReadByte(tab_memory) and (tab_memory <= 1);
         if Result and (version >= 13) then
             Result := reader.ReadByte(display_flags) and (display_flags <= 3);
+        if Result and (version >= 14) then
+        begin
+            Result := reader.ReadByte(options) and (options <= 7) and
+                reader.ReadString(state.english_programs) and nc_program_list_valid(state.english_programs);
+            if Result then
+            begin
+                state.wubi_auto_commit := (options and 1) <> 0;
+                state.candidate_reading_hint := (options and 2) <> 0;
+                state.remember_program_mode := (options and 4) <> 0;
+            end
+            else
+                reader.SetError('Invalid program or candidate settings');
+        end;
         if Result and (version < 11) and ((candidate_page_key_scheme > Ord(cpks_shift_tab)) or
             (second_third_candidate_keys > Ord(stck_semicolon_quote)) or
             (select_character_keys > Ord(sck_brackets))) then

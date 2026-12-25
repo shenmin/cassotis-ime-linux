@@ -205,6 +205,8 @@ begin
     Result.shortcuts := nc_default_shortcut_config;
     Result.wubi_mixed := False;
     Result.wubi_context_order := True;
+    Result.wubi_auto_commit := True;
+    Result.candidate_reading_hint := True;
     Result.tab_memory := True;
     Result.emoji_candidates := True;
     Result.shuangpin_full_pinyin := False;

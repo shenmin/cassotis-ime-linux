@@ -59,6 +59,7 @@ STATE_KEYS = BASE_STATE_KEYS + SHORTCUT_STATE_KEYS + (
     "select_character_keys",
     "wubi_mixed", "wubi_context_order", "tab_memory",
     "emoji_candidates", "shuangpin_full_pinyin",
+    "wubi_auto_commit", "candidate_reading_hint", "remember_program_mode", "english_programs",
 )
 
 SCHEME_NAMES = (
@@ -191,6 +192,11 @@ DEFAULT_STATE = {
     "tab_memory": 1,
     "emoji_candidates": 1,
     "shuangpin_full_pinyin": 0,
+    "wubi_auto_commit": 1,
+    "candidate_reading_hint": 1,
+    "remember_program_mode": 0,
+    "english_programs": ("@terminal,gnome-terminal,gnome-terminal-server,gnome-console,kgx,"
+                         "org.gnome.Console,ptyxis,konsole,xfce4-terminal,xterm,kitty,alacritty,wezterm-gui,foot,ghostty"),
     "fuzzy_pinyin_enabled": 0,
     "fuzzy_pinyin_rules": 0,
     "full_width_mode": 0,
@@ -226,6 +232,7 @@ PAGE_DEFAULT_KEYS = {
         "pinyin_scheme",
         "wubi_mixed", "wubi_context_order",
         "emoji_candidates", "shuangpin_full_pinyin",
+        "candidate_reading_hint", "remember_program_mode", "english_programs",
         "full_width_mode",
         "punctuation_full_width",
         "decimal_period_after_digit",
@@ -236,6 +243,7 @@ PAGE_DEFAULT_KEYS = {
     "fuzzy": ("fuzzy_pinyin_enabled", "fuzzy_pinyin_rules"),
     "keys": (
         "tab_memory",
+        "wubi_auto_commit",
         "candidate_page_key_scheme",
         "one_key_completion_key",
         "second_third_candidate_keys",
@@ -383,6 +391,13 @@ def validate_state(state):
         raise ControlError("五笔设置值无效")
     if state["emoji_candidates"] not in (0, 1) or state["shuangpin_full_pinyin"] not in (0, 1):
         raise ControlError("候选显示选项超出范围")
+    if any(state[key] not in (0, 1) for key in
+           ("candidate_reading_hint", "remember_program_mode", "wubi_auto_commit")):
+        raise ControlError("注音、程序切换或五笔上屏设置无效")
+    programs = state["english_programs"]
+    if (not isinstance(programs, str) or len(programs.encode("utf-8")) > 1024 or
+            any(ord(ch) < 32 for ch in programs)):
+        raise ControlError("程序列表不能包含控制字符或超过 1024 字节")
     if state["tab_memory"] not in (0, 1):
         raise ControlError("补全记忆设置值无效")
     if state["wubi_mixed"] and (state["pinyin_scheme"] or state["dictionary_variant"]):
@@ -453,7 +468,7 @@ def parse_state(output):
             state[key] = parse_phrases(value)
             continue
         if separator and key in STATE_KEYS:
-            if key == "punctuation_ascii_symbols":
+            if key in ("punctuation_ascii_symbols", "english_programs"):
                 state[key] = value
                 continue
             try:
@@ -716,6 +731,9 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._add_row(general, 4, "方案选项", self.scheme_options)
         self.emoji_candidates = Gtk.CheckButton(label="在匹配的词后显示 Emoji 表情")
         self._add_row(general, 5, "表情", self.emoji_candidates)
+        self.reading_hint = Gtk.CheckButton(label="生僻字后显示拼音")
+        self.reading_hint.set_tooltip_text("标注五笔生僻字和模糊音匹配的单字")
+        self._add_row(general, 6, "注音", self.reading_hint)
         self.pinyin_scheme.connect("changed", self._scheme_changed)
         self.input_mode.connect("changed", self._input_mode_changed)
         self.auto_english = Gtk.CheckButton(label="识别英文单词，空格上屏")
@@ -748,6 +766,17 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._add_row(typography, 2, "半角标点", self.ascii_box)
         self.punctuation.connect("changed", self._update_ascii_sensitivity)
         self.full_width.connect("toggled", self._update_ascii_sensitivity)
+
+        programs = self._new_section("按程序切换")
+        content.pack_start(programs, False, False, 0)
+        self.english_programs = Gtk.Entry()
+        self.english_programs.set_placeholder_text("程序名用逗号隔开，留空则不自动切换")
+        self._add_row(programs, 0, "自动切英文", self.english_programs)
+        self.remember_mode = Gtk.CheckButton(label="每个程序分别记住中/英")
+        self._add_row(programs, 1, "模式记忆", self.remember_mode)
+        self._add_row(programs, 2, "说明", Gtk.Label(
+            label="用逗号隔开程序名，如 konsole,kitty。@terminal 表示未提供程序名的终端。记忆在输入法服务退出后清除。",
+            xalign=0, wrap=True))
         return page
 
     def _scheme_changed(self, *_args):
@@ -827,6 +856,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
             label="选择当前页的第二、第三候选。翻页使用的按键不在列表中。",
             xalign=0, wrap=True)
         self._add_row(selection, 1, "说明", selection_hint)
+        self.wubi_auto_commit = Gtk.CheckButton(label="四码只有一个五笔候选时自动上屏")
+        self._add_row(selection, 2, "五笔上屏", self.wubi_auto_commit)
 
         character = self._new_section("以词取字")
         content.pack_start(character, False, False, 0)
@@ -1181,6 +1212,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.tab_memory.set_active(bool(state["tab_memory"]))
         self.emoji_candidates.set_active(bool(state["emoji_candidates"]))
         self.shuangpin_full_pinyin.set_active(bool(state["shuangpin_full_pinyin"]))
+        self.wubi_auto_commit.set_active(bool(state["wubi_auto_commit"]))
+        self.reading_hint.set_active(bool(state["candidate_reading_hint"]))
+        self.remember_mode.set_active(bool(state["remember_program_mode"]))
+        self.english_programs.set_text(state["english_programs"])
         self._scheme_changed()
         self.fuzzy_enabled.set_active(bool(state["fuzzy_pinyin_enabled"]))
         for index, check in enumerate(self.fuzzy_checks):
@@ -1243,6 +1278,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
             "tab_memory": int(self.tab_memory.get_active()),
             "emoji_candidates": int(self.emoji_candidates.get_active()),
             "shuangpin_full_pinyin": int(self.shuangpin_full_pinyin.get_active()),
+            "wubi_auto_commit": int(self.wubi_auto_commit.get_active()),
+            "candidate_reading_hint": int(self.reading_hint.get_active()),
+            "remember_program_mode": int(self.remember_mode.get_active()),
+            "english_programs": self.english_programs.get_text().strip(),
             "fuzzy_pinyin_enabled": int(self.fuzzy_enabled.get_active()),
             "fuzzy_pinyin_rules": mask,
             "full_width_mode": int(self.full_width.get_active()),

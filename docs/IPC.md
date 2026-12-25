@@ -120,7 +120,13 @@ unknown enum/flag values, non-zero reserved fields, and invalid UTF-8.
 
 ## Input Requests
 
-`set_active` contains one boolean. `set_surrounding` contains a non-negative
+`set_active` schema 1 contains one boolean. Schema 2 is used only when
+activating a named client. It appends the nonempty program name as a
+UTF-8 string (at most 1,024 bytes, no ASCII control bytes below 32).
+A shared bridge without a program name uses schema 1. The engine uses
+this identifier for mode selection, not as the context identifier.
+
+`set_surrounding` contains a non-negative
 `i32` cursor offset and one string. The cursor is measured in UTF-16 code
 units, matching the engine's `UnicodeString`; adapters convert their native
 cursor convention at this boundary.
@@ -137,9 +143,13 @@ cursor convention at this boundary.
 | 6 | `u64` | monotonic timestamp in milliseconds |
 | 7 | string | framework-decoded text |
 
+Special key 50 opens the symbol picker from a framework menu. It does not
+represent a physical key. Both the menu and the quick-input shortcut use
+the same context and picker state.
+
 ## Engine Result
 
-The schema-v3 result contains handled/selection/page/error fields and a result
+The schema-v4 result contains handled/selection/page/error fields and a result
 flags byte followed by commit text, preedit text, normalized query, one-key
 completion, error text, and at most 256 candidates. Result flag bit 0 is
 `async_pending`: the ordinary key result is complete and immediately
@@ -152,7 +162,13 @@ input); bit 3 requests an unlabelled candidate list. With neither set, selection
 uses digits. Setting both is invalid. Schema 2 adds bit 4, `raw_input_selected`,
 and a trailing `raw_input_candidate` string after the candidate array. Bit 5
 indicates a Wubi code hint in the first candidate's annotation; it is display
-metadata, not committed text. Bits 6 and 7 remain reserved. Decoders also accept schema 1 without that string
+metadata, not committed text. Schema 4 assigns bit 6 to the symbol picker.
+Its query field carries the active category and page information, and its
+completion row cycles categories. Bit 7 is reserved. The previously reserved
+`u16` following the handled byte is now a mask of pronunciation hints,
+bit 0 for the first candidate. Bits beyond the current page (maximum nine)
+are invalid. Results without these extensions still use schema 3.
+Decoders also accept schema 1 without the raw-input string
 or bit, supplying empty/unselected raw input. Raw input may appear only on page
 zero; selecting an empty raw slot is invalid. It is not a numbered Chinese
 candidate and does not alter Chinese selection indexes or deletion permissions.
@@ -201,7 +217,7 @@ context reset, generation change, timeout, or transport failure.
 
 ## Engine State Schema 13
 
-The current state payload is schema 13:
+The current state payload is schema 14:
 
 | Order | Type | Field |
 | ---: | --- | --- |
@@ -222,6 +238,8 @@ The current state payload is schema 13:
 | 15 | `u8` | Bit 0: mixed Wubi 86/full Pinyin; bit 1: Wubi context order. Other bits reserved. |
 | 16 | `u8` | Learn and offer repeated continuations (0 off, 1 on). Earlier schemas default to on. |
 | 17 | `u8` | Bit 0: emoji candidates; bit 1: expanded Double Pinyin display. Other bits reserved. |
+| 18 | `u8` | Bit 0: automatic Wubi commit; bit 1: reading hints; bit 2: per-program mode memory. Other bits reserved. |
+| 19 | string | Programs that default to English; up to 1,024 UTF-8 bytes, no ASCII control bytes below 32 |
 
 One shortcut is `u16 key_code`, `u8` Shift/Ctrl/Alt mask, and a `u8 disabled`
 boolean (0 or 1). A disabled shortcut retains its validated chord but neither
@@ -251,10 +269,13 @@ physical punctuation pairs are invalid; the settings UI and controller
 resolve them in paging, second/third, first/last order before sending.
 Schema 12 adds input memory. Schema 13 adds display flags: earlier payloads
 enable emoji and keep the original Double Pinyin codes.
+Schema 14 adds the program list and three switches. Earlier frames enable
+Wubi auto-commit and reading hints, disable per-program mode memory and
+use the default terminal list.
 Layout is presentation-only: it does not change engine ranking or reset a
 composition. Older schemas must not carry new
-flags or trailing data. Other payload types, except engine results, remain
-schema 1.
+flags or trailing data. Other payload types except `set_active` and
+engine results remain at schema 1.
 
 Pinyin ordinals 0..7 are full pinyin, Microsoft, Xiaohe, Ziranma, Sogou, Ziguang,
 Pinyin Jiajia and Zhineng ABC. Persisted settings are engine-owned and shared by both

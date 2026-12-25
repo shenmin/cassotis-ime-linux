@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.13.0 - Unreleased
+
+- Keep the language model active with fuzzy Pinyin. Correct a mistyped key in long inputs and preserve the original keys when undoing a prefix selection.
+- Filter unlikely three- to five-syllable phrases, refine ambiguous syllable splits and recover completions behind weak prefix matches.
+- Browse and insert symbols repeatedly from the native IBus or Fcitx 5 panel. Show optional Pinyin readings and allow Wubi auto-commit to be disabled.
+- Choose English automatically in listed programs and optionally remember each program's input mode when the framework supplies its name.
+- Refresh both dictionaries and add the short-phrase decision tree. The character language model is unchanged.
+
 ## 2.12.0 - 2026-12-20
 
 - Edit uncommitted Pinyin in place, display expanded Double Pinyin syllables and place short custom phrases first.

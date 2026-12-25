@@ -61,6 +61,7 @@ const
     VK_OEM_5 = $DC;
     VK_OEM_6 = $DD;
     VK_OEM_7 = $DE;
+    VK_PACKET = $E7;
 
 function nc_monotonic_tick_ms: QWord;
 function QueryPerformanceCounter(out value: Int64): Boolean;

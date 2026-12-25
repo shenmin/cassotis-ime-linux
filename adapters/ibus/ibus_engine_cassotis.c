@@ -26,6 +26,7 @@
 #define CASSOTIS_PROP_FUZZY_ENABLED "FuzzyPinyin.Enabled"
 #define CASSOTIS_PROP_FUZZY_RULE_PREFIX "FuzzyPinyin.Rule."
 #define CASSOTIS_PROP_SETTINGS "Settings"
+#define CASSOTIS_PROP_SYMBOLS "Symbols"
 #define CASSOTIS_DEFAULT_FUZZY_RULES                                  \
     (CASSOTIS_FUZZY_Z_ZH | CASSOTIS_FUZZY_C_CH |                    \
      CASSOTIS_FUZZY_S_SH | CASSOTIS_FUZZY_L_N |                     \
@@ -41,6 +42,8 @@ typedef struct {
     gboolean context_created;
     gboolean context_active;
     gboolean desired_active;
+    gchar *program;
+    gboolean showing_symbols;
     gboolean enabled;
     gboolean focused;
     gboolean has_surrounding;
@@ -86,6 +89,7 @@ static void clear_ui(IBusEngine *engine)
     self->rendered_page_candidate_count = 0;
     self->rendered_completion_row = FALSE;
     self->rendered_raw_row = FALSE;
+    self->showing_symbols = FALSE;
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
     ibus_engine_hide_auxiliary_text(engine);
@@ -145,6 +149,9 @@ static void register_properties(CassotisIbusEngine *self)
         return;
     properties = ibus_prop_list_new();
     ibus_prop_list_append(properties, input_mode_property(self));
+    ibus_prop_list_append(properties, new_property(
+        CASSOTIS_PROP_SYMBOLS, PROP_TYPE_NORMAL, "符号大全",
+        "符号大全", PROP_STATE_UNCHECKED, NULL));
     property = new_property(
         CASSOTIS_PROP_SETTINGS, PROP_TYPE_NORMAL,
         "\xE8\xAE\xBE\xE7\xBD\xAE",
@@ -171,6 +178,10 @@ static gboolean refresh_engine_state(CassotisIbusEngine *self)
               self->state.pinyin_scheme != observed_state.pinyin_scheme ||
               self->state.wubi_mixed != observed_state.wubi_mixed ||
               self->state.wubi_context_order != observed_state.wubi_context_order ||
+              self->state.wubi_auto_commit != observed_state.wubi_auto_commit ||
+              self->state.candidate_reading_hint != observed_state.candidate_reading_hint ||
+              self->state.remember_program_mode != observed_state.remember_program_mode ||
+              strcmp(self->state.english_programs, observed_state.english_programs) != 0 ||
               self->state.tab_memory != observed_state.tab_memory ||
               self->state.emoji_candidates != observed_state.emoji_candidates ||
               self->state.shuangpin_full_pinyin != observed_state.shuangpin_full_pinyin ||
@@ -310,10 +321,13 @@ static gboolean synchronize_context(CassotisIbusEngine *self)
         self->surrounding_dirty = FALSE;
     }
     if (self->context_active != self->desired_active) {
+        const gchar *program = self->program;
+        if (!program && self->input_purpose == IBUS_INPUT_PURPOSE_TERMINAL)
+            program = "@terminal";
         ++self->generation_id;
-        if (!cassotis_client_set_active(
+        if (!cassotis_client_set_active_program(
                 &global_client, self->context_id, self->generation_id,
-                self->desired_active, &error)) {
+                self->desired_active, program, &error)) {
             mark_context_lost(self);
             log_client_error("set active state failed", error);
             return FALSE;
@@ -334,7 +348,8 @@ static gchar *candidate_display_text(const CassotisEngineState *state,
     const gchar *candidate_text =
         candidate->text != NULL ? candidate->text : "";
 
-    const gchar *hint = (candidate->has_wubi_hint || candidate->has_quick_hint) && candidate->comment
+    const gchar *hint = (candidate->has_wubi_hint || candidate->has_quick_hint ||
+                         candidate->has_reading_hint) && candidate->comment
                             ? candidate->comment : "";
     const gchar *gap = *hint ? "  " : "";
     if (state->debug_mode && candidate->has_dictionary_weight) {
@@ -439,7 +454,12 @@ static void render_result(CassotisIbusEngine *self,
     self->rendered_page_candidate_count = result->candidate_count;
     /* Auxiliary text is above the table in GNOME. Keep completion as the last
        clickable item: below the candidates vertically, at the end horizontally. */
-    ibus_engine_hide_auxiliary_text(engine);
+    self->showing_symbols = result->symbol_panel;
+    if (result->symbol_panel)
+        ibus_engine_update_auxiliary_text(
+            engine, ibus_text_new_from_string(result->query_text), TRUE);
+    else
+        ibus_engine_hide_auxiliary_text(engine);
     table = build_lookup_table(&self->state, result);
     if (table == NULL) {
         ibus_engine_hide_lookup_table(engine);
@@ -549,7 +569,9 @@ static gboolean send_key_event(CassotisIbusEngine *self,
         g_warning("Cassotis engine result error %u: %s", result.error_code,
                   result.error_text != NULL ? result.error_text : "");
     success = result.handled;
-    if (success)
+    if (success || (self->showing_symbols && !is_release &&
+                    special_key != CASSOTIS_KEY_SHIFT && special_key != CASSOTIS_KEY_CONTROL &&
+                    special_key != CASSOTIS_KEY_ALT && special_key != CASSOTIS_KEY_SUPER))
         render_result(self, &result);
     if (result.async_pending)
         start_result_polling(self);
@@ -847,8 +869,44 @@ static void cassotis_focus_out(IBusEngine *engine)
     self->desired_active = FALSE;
     synchronize_context(self);
     clear_ui(engine);
+    g_clear_pointer(&self->program, g_free);
     if (IBUS_ENGINE_CLASS(cassotis_ibus_engine_parent_class)->focus_out != NULL)
         IBUS_ENGINE_CLASS(cassotis_ibus_engine_parent_class)->focus_out(engine);
+}
+
+/* IBus clients such as GTK provide a program after the toolkit prefix.
+   Never treat a shared bridge (gnome-shell, xim, Qt) as an application. */
+static void cassotis_focus_in_id(IBusEngine *engine, const gchar *path,
+                                 const gchar *client, gpointer data)
+{
+    CassotisIbusEngine *self = (CassotisIbusEngine *)engine;
+    const gchar *name = client ? strchr(client, ':') : NULL;
+    (void)path;
+    (void)data;
+    if (self->focused)
+        cassotis_focus_out(engine);
+    if (name && name[1])
+        self->program = g_strdup(name + 1);
+    cassotis_focus_in(engine);
+}
+
+static void cassotis_focus_out_id(IBusEngine *engine, const gchar *path,
+                                  gpointer data)
+{
+    (void)path;
+    (void)data;
+    cassotis_focus_out(engine);
+}
+
+/* The standard factory constructs engines without the optional client ID.
+   Opt in where available, preserving ordinary focus events on older IBus. */
+static GObject *cassotis_constructor(GType type, guint count, GObjectConstructParam *params)
+{
+    for (guint i = 0; i < count; ++i) {
+        if (g_str_equal(params[i].pspec->name, "has-focus-id"))
+            g_value_set_boolean(params[i].value, TRUE);
+    }
+    return G_OBJECT_CLASS(cassotis_ibus_engine_parent_class)->constructor(type, count, params);
 }
 
 static void cassotis_reset(IBusEngine *engine)
@@ -873,6 +931,10 @@ static void cassotis_set_content_type(IBusEngine *engine,
 {
     CassotisIbusEngine *self = (CassotisIbusEngine *)engine;
     gboolean was_sensitive = is_sensitive_context(self);
+    /* Some clients supply the input purpose only after focus-in. */
+    gboolean terminal_changed = !self->program &&
+        ((self->input_purpose == IBUS_INPUT_PURPOSE_TERMINAL) !=
+         (purpose == IBUS_INPUT_PURPOSE_TERMINAL));
 
     self->input_purpose = purpose;
     self->input_hints = hints;
@@ -882,7 +944,10 @@ static void cassotis_set_content_type(IBusEngine *engine,
         cache_surrounding_text(self, "", 0);
         cassotis_reset(engine);
     }
-    synchronize_context(self);
+    if (terminal_changed && self->desired_active)
+        self->context_active = FALSE;
+    if (synchronize_context(self) && terminal_changed && self->desired_active)
+        refresh_engine_state(self);
     if (is_sensitive_context(self))
         clear_ui(engine);
 }
@@ -960,6 +1025,11 @@ static void cassotis_property_activate(IBusEngine *engine,
     guint64 fuzzy_rule;
     (void)property_state;
 
+    if (g_strcmp0(property_name, CASSOTIS_PROP_SYMBOLS) == 0) {
+        if (self->enabled && self->focused && !is_sensitive_context(self))
+            send_key(self, CASSOTIS_KEY_SYMBOL_PANEL, 0, 0, "");
+        return;
+    }
     if (g_strcmp0(property_name, CASSOTIS_PROP_SETTINGS) == 0) {
         launch_settings();
         return;
@@ -1018,6 +1088,7 @@ static void cassotis_ibus_engine_finalize(GObject *object)
             g_clear_error(&error);
     }
     g_clear_pointer(&self->surrounding_text, g_free);
+    g_clear_pointer(&self->program, g_free);
     G_OBJECT_CLASS(cassotis_ibus_engine_parent_class)->finalize(object);
 }
 
@@ -1043,6 +1114,10 @@ static void cassotis_ibus_engine_init(CassotisIbusEngine *self)
     self->result_poll_attempts = 0;
     memset(&self->state, 0, sizeof(self->state));
     self->state_valid = FALSE;
+    if (g_signal_lookup("focus-in-id", IBUS_TYPE_ENGINE)) {
+        g_signal_connect(self, "focus-in-id", G_CALLBACK(cassotis_focus_in_id), NULL);
+        g_signal_connect(self, "focus-out-id", G_CALLBACK(cassotis_focus_out_id), NULL);
+    }
     ensure_context(self);
 }
 
@@ -1050,6 +1125,7 @@ static void cassotis_ibus_engine_class_init(CassotisIbusEngineClass *klass)
 {
     GObjectClass *object_class = G_OBJECT_CLASS(klass);
     IBusEngineClass *engine_class = IBUS_ENGINE_CLASS(klass);
+    object_class->constructor = cassotis_constructor;
     object_class->finalize = cassotis_ibus_engine_finalize;
     engine_class->process_key_event = cassotis_process_key_event;
     engine_class->focus_in = cassotis_focus_in;

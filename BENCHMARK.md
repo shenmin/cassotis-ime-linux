@@ -17,7 +17,27 @@ Both benchmarks are derived from the developer's own novel,
 (Chinese title: **永恒的舞动**). Benchmark cases are kept separate from the
 corresponding model-training data.
 
-## Frozen v2.12.0 Baseline
+## Frozen v2.13.0 Baseline
+
+The [engine](https://github.com/shenmin/cassotis-ime/releases/tag/v2.13.0) and
+[lexicon](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.13.0)
+are pinned to v2.13.0. The character model is unchanged. A new decision
+tree filters three- to five-syllable phrase drafts.
+
+The long set corrects 19 erhua readings and the document replay changes
+one case. The short and incremental Tab sets are unchanged. Differences
+from v2.12.0 in long-sentence totals cannot be attributed solely to the
+engine. Fuzzy and typo probes use the first 2,000 sentences and are
+reported separately from the primary benchmark.
+
+
+| Input | Simplified | Traditional |
+| --- | ---: | ---: |
+| Base reading records (including single characters) | 279,561 | 282,342 |
+| Single-character reading records | 24,163 | 24,353 |
+| General / conversational frequency records | 216,766 / 119,339 | 218,658 / 120,030 |
+
+## Previous v2.12.0 Baseline
 
 The [engine](https://github.com/shenmin/cassotis-ime/releases/tag/v2.12.0) and
 [lexicon](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.12.0)
@@ -370,6 +390,77 @@ latency, and Linux process RSS/high-water marks. Memory events contain only
 the track and case identifier. It writes every non-Top1 result to
 `long-failures.tsv` or `short-failures.tsv`; those files are local diagnostics,
 not ignored failures, and are not included in binary release assets.
+
+## v2.13.0 Native Measurements
+
+Runs on two 8-vCPU Ubuntu 26.04.1 VMs used the same frozen dictionaries and cases. Each machine ran one corpus suite at a time. The four full-query tracks used eight model threads; the incremental replay used four and measured the foreground key separately from the settled hint. All five waited for results without model deadlines. These are not interactive production timeouts.
+
+| Architecture | Suite | Top1 | Top2 | Mean (ms) | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | Long sentence | 13948/16300 (85.57%) | 14854/16300 (91.13%) | 154.471 | 145 | 280 | 696 |
+| x86_64 | Short, no context | 60911/65000 (93.71%) | 63674/65000 (97.96%) | 4.477 | 3 | 11 | 72 |
+| x86_64 | Short, with context | 63504/65000 (97.70%) | 64693/65000 (99.53%) | 8.517 | 7 | 21 | 81 |
+| aarch64 | Long sentence | 13948/16300 (85.57%) | 14854/16300 (91.13%) | 128.785 | 116 | 246 | 866 |
+| aarch64 | Short, no context | 60911/65000 (93.71%) | 63674/65000 (97.96%) | 4.471 | 3 | 12 | 60 |
+| aarch64 | Short, with context | 63504/65000 (97.70%) | 64693/65000 (99.53%) | 8.173 | 7 | 20 | 124 |
+
+| Architecture | Contested Top1, no context | Top2, no context | Top1, with context | Top2, with context |
+| --- | ---: | ---: | ---: | ---: |
+| x86_64 | 8809/11685 (75.39%) | 10647/11685 (91.12%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) |
+| aarch64 | 8809/11685 (75.39%) | 10647/11685 (91.12%) | 10566/11685 (90.42%) | 11436/11685 (97.87%) |
+
+Short completion: 12,831 opportunities from 65,000 inputs.
+
+| Architecture | Hits | Saved keys | Average saved | Stable pairs | Mean (ms) | P50 | P95 | Max | Key P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | 10630/12831 (82.85%) | 28255 | 2.658 | 2213/2272 (97.40%) | 18.368 | 13.573 | 55.804 | 243.134 | 2.118 |
+| aarch64 | 10630/12831 (82.85%) | 28255 | 2.658 | 2213/2272 (97.40%) | 12.878 | 10.484 | 36.895 | 161.439 | 2.144 |
+
+Long continuation after typing the full query: a hit can be a correct prefix rather than a whole sentence.
+
+| Architecture | Local hits | Predictive coverage | Whole sentences | Saved keys | Mean (ms) | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | 4005/16300 (24.57%) | 16175/16300 (99.23%) | 199 | 9730 | 121.627 | 108 | 232 | 609 |
+| aarch64 | 4005/16300 (24.57%) | 16175/16300 (99.23%) | 199 | 9730 | 95.423 | 84 | 183 | 497 |
+
+Incremental typing: 1,018 sentences, no personal dictionary or warm-up. The last key is excluded from early-hint precision; its hint is not a prediction.
+
+| Architecture | Sentences | Keys saved / baseline | Correct / early hints | Tabs accepted | Key P95 (ms) | Hint P95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | 1018 | 12399/35563 (34.86%) | 3875/16788 (23.08%) | 3052 | 63.328 | 94.538 |
+| aarch64 | 1018 | 12399/35563 (34.86%) | 3875/16788 (23.08%) | 3052 | 64.271 | 94.098 |
+
+| Architecture | Replay path | Mean (ms) | P50 | P95 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | Foreground key | 14.785 | 5.988 | 63.328 | 311.29 |
+| x86_64 | Settled hint | 36.388 | 22.344 | 94.538 | 395.894 |
+| aarch64 | Foreground key | 15.375 | 6.078 | 64.271 | 326.183 |
+| aarch64 | Settled hint | 37.193 | 23.727 | 94.098 | 411.911 |
+
+Changes in hits and saved keys since v2.12.0. Scoring is unchanged. The differences include corrected Pinyin for 19 long sentences with erhua. The short and incremental sets are unchanged.
+
+| Architecture | Long Top1 | Long Top2 | Short Top1 without context | Short Top2 without context | Short Top1 with context | Short Top2 with context | Short completion | Long continuation | Long saved keys | Replay saved keys |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x86_64 | +20 | +22 | -5 | -6 | -1 | -1 | -2 | +23 | +47 | -4 |
+| aarch64 | +20 | +22 | -5 | -6 | -1 | -1 | -2 | +23 | +47 | -4 |
+
+Long sentences gained 20 Top1 hits. Continuations gained 23 hits and saved 47 more keys. Contextual short words lost one Top1 hit, short completions lost two hits and the incremental replay saved four fewer keys.
+
+### Fuzzy Pinyin and typos
+
+These separate checks use the first 2,000 long sentences without deadlines. Standard Pinyin baselines come from the full runs on the same machines. The seven fuzzy pairs are `z/zh`, `c/ch`, `s/sh`, `l/n`, `an/ang`, `en/eng` and `in/ing`.
+
+| Architecture | Input | Fuzzy rules | Top1 | Top2 | Mean (ms) |
+| --- | --- | --- | ---: | ---: | ---: |
+| aarch64 | Standard Pinyin | Off | 1727/2000 | 1868/2000 | 128.905 |
+| aarch64 | Standard Pinyin | On | 1705/2000 | 1845/2000 | 151.058 |
+| aarch64 | Fuzzy spellings | On | 1205/2000 | 1296/2000 | 238.331 |
+| x86_64 | Standard Pinyin | Off | 1727/2000 | 1868/2000 | 152.842 |
+| x86_64 | One typo per sentence | Off | 914/2000 | 992/2000 | 181.323 |
+
+On standard Pinyin, enabling all seven pairs cost 22 Top1 hits and added about 22 ms per sentence on average. Enable only the pairs you need.
+
+Peak RSS during the candidate benchmark: 405.9 MiB (x86_64) and 407.4 MiB (aarch64); not idle memory.
 
 ## v2.12.0 Native Measurements
 

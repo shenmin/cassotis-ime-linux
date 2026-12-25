@@ -17,7 +17,7 @@ type
         function ResetContext(const context_id: QWord;
             const generation_id: QWord): Boolean; virtual; abstract;
         function SetActive(const context_id: QWord; const active: Boolean;
-            const generation_id: QWord): Boolean; virtual; abstract;
+            const generation_id: QWord; const program_name: string = ''): Boolean; virtual; abstract;
         function SetSurrounding(const context_id: QWord; const text: string;
             const cursor_offset: Integer; const generation_id: QWord): Boolean;
             virtual; abstract;

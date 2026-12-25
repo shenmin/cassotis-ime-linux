@@ -12,6 +12,9 @@ uses
 
 const
     c_markdown_punctuation_ascii_symbols = '-#*+_=`~[]<>|@';
+    c_max_program_list_bytes = 1024;
+    c_default_english_programs = '@terminal,gnome-terminal,gnome-terminal-server,gnome-console,kgx,' +
+        'org.gnome.Console,ptyxis,konsole,xfce4-terminal,xterm,kitty,alacritty,wezterm-gui,foot,ghostty';
     c_nc_shortcut_config_signature = $4E435348;
     c_default_candidate_font_name = 'Noto Sans CJK SC';
     c_min_candidate_font_size = 7;
@@ -131,6 +134,8 @@ type
         pinyin_scheme: TncPinyinInputScheme;
         wubi_mixed, wubi_context_order, tab_memory: Boolean;
         emoji_candidates, shuangpin_full_pinyin: Boolean;
+        wubi_auto_commit, candidate_reading_hint, remember_program_mode: Boolean;
+        english_programs: string;
         fuzzy_pinyin_enabled: Boolean;
         fuzzy_pinyin_rules: TncFuzzyPinyinRules;
         full_width_mode: Boolean;
@@ -170,6 +175,7 @@ type
         candidate_font_size: Integer;
         candidate_page_size: Integer;
         candidate_expand_on_paging: Boolean;
+        candidate_reading_hint: Boolean;
         candidate_page_key_scheme: TncCandidatePageKeyScheme;
         one_key_completion_key: TncOneKeyCompletionKey;
         second_third_candidate_keys: TncSecondThirdCandidateKeys;
@@ -185,6 +191,12 @@ type
         // In that scheme, a code's entries are ordered by the text before the
         // input; off keeps the table's order.
         wubi_context_order: Boolean;
+        // In that scheme, a unique code of four keys commits itself and the
+        // key after four keys commits the code's entry. Off, a code waits for
+        // Space, a digit or a mark, and the keys go on in the composition, so
+        // that an English word typed in Chinese mode (bitcoin, whose bitc is a
+        // code of one character) reaches the English letters.
+        wubi_auto_commit: Boolean;
         // The Tab area continues with what the user typed before: what was
         // typed twice is kept and counted in the user dictionary, what went
         // on the same way three times is offered (nc_typed_memory). Off,
@@ -241,7 +253,10 @@ type
         okcs_typed_memory,
         // A syllable still being typed: the character the language model
         // takes its letters for, and what follows it. Appended last.
-        okcs_syllable_completion
+        okcs_syllable_completion,
+        // The Tab area of u mode opening the symbol picker (an action, no text).
+        // Appended last; name it in tests/nc_tab_typing_runner.dpr as well.
+        okcs_symbol_panel
     );
 
     TncOneKeyCompletion = record
@@ -264,6 +279,9 @@ type
         suffix_text: string;
         anchor_path: string;
         source: TncOneKeyCompletionSource;
+        // A Tab answer that goes on from a phrase the short-phrase gate kept
+        // off the page: it gives way to a word of the dictionary's.
+        pieced: Boolean;
     end;
     TncOneKeyCompletionList = array of TncOneKeyCompletion;
 
@@ -384,7 +402,8 @@ type
         sk_f23,
         sk_f24,
         sk_select_raw_input,
-        sk_select_unlabelled_row
+        sk_select_unlabelled_row,
+        sk_symbol_panel
     );
 
     TncKeyEvent = record
@@ -403,6 +422,8 @@ type
         async_pending: Boolean;
         completion_is_exact_tail: Boolean;
         first_has_wubi_hint: Boolean;
+        symbol_panel: Boolean;
+        reading_hint_mask: Word;
         raw_input_candidate: string;
         raw_input_selected: Boolean;
         commit_text: string;
@@ -516,6 +537,8 @@ begin
     value.async_pending := False;
     value.completion_is_exact_tail := False;
     value.first_has_wubi_hint := False;
+    value.symbol_panel := False;
+    value.reading_hint_mask := 0;
     value.raw_input_candidate := '';
     value.raw_input_selected := False;
     value.commit_text := '';
@@ -541,6 +564,9 @@ begin
     value.tab_memory := True;
     value.emoji_candidates := True;
     value.shuangpin_full_pinyin := False;
+    value.wubi_auto_commit := True;
+    value.candidate_reading_hint := True;
+    value.english_programs := c_default_english_programs;
     value.fuzzy_pinyin_enabled := False;
     value.fuzzy_pinyin_rules := [];
     value.full_width_mode := False;
@@ -650,6 +676,10 @@ begin
         (left_value.tab_memory = right_value.tab_memory) and
         (left_value.emoji_candidates = right_value.emoji_candidates) and
         (left_value.shuangpin_full_pinyin = right_value.shuangpin_full_pinyin) and
+        (left_value.wubi_auto_commit = right_value.wubi_auto_commit) and
+        (left_value.candidate_reading_hint = right_value.candidate_reading_hint) and
+        (left_value.remember_program_mode = right_value.remember_program_mode) and
+        (left_value.english_programs = right_value.english_programs) and
         (left_value.debug_mode = right_value.debug_mode) and
         (left_value.shortcuts.signature = right_value.shortcuts.signature) and
         ShortcutEqual(left_value.shortcuts.input_mode_toggle,

@@ -15,6 +15,9 @@ property menu.
 | Pinyin scheme | Full Pinyin; Microsoft, Xiaohe, Ziranma, Sogou, Ziguang, Pinyin Jiajia, or Zhineng ABC shuangpin | Full Pinyin | Changes only keyboard decoding; all schemes share recall, ranking, learning, and completion. |
 | Wubi 86 mixed input | Optional scheme; simplified Chinese | Off | Type a Wubi code or full Pinyin in the same composition. |
 | Wubi context ordering | On, off | On | Use preceding text to order ambiguous Wubi candidates; turn off to keep table order. |
+| Reading hints | On, off | On | Annotate rare Wubi characters and single characters matched only through fuzzy Pinyin. |
+| Start in English | Program names | Common terminals | Enter English in listed programs and restore the shared mode on leaving. |
+| Remember each program's mode | On, off | Off | Remember the last mode for each named program until the engine exits. |
 | Emoji | On, off | On | Show at most two emoji per page after matching words. They are committed without learning. |
 | Expand Double Pinyin | On, off | Off | Display decoded syllables (e.g. Xiaohe `svji` as `sui ji`). Enter still submits the original keys. |
 | Punctuation | Chinese, English | Chinese | Chooses full-width Chinese punctuation mapping or literal English punctuation. |
@@ -49,7 +52,32 @@ An explicit apostrophe keeps syllables separate (`lu'e` is not `lve`). Partial-p
 candidates still refer to the original keystrokes, and Enter commits that
 original spelling unchanged.
 
+### Per-application input modes
+
+Under General, separate program names with commas or semicolons (for example,
+`konsole,kitty`). Spaces are allowed. Clear the list to disable automatic
+switching. The limit is 1,024 UTF-8 bytes. Remembered modes override the list
+and are never written to disk. Switching manually in a listed application
+does not change the shared mode.
+
+The framework must identify the program. IBus GTK modules normally do;
+some Wayland, XIM and Qt clients identify only a shared bridge. The
+`@terminal` entry applies to unnamed fields the framework identifies as
+terminals. Remove it to disable that fallback. Other unnamed applications
+use the shared mode.
+
 ## Quick Input
+
+### Symbol picker
+
+Select 符号大全 from the input method menu or type `u` in Chinese mode and press
+the completion key (default: Tab). In Double Pinyin or mixed Wubi, use
+`Shift+U` first. The native candidate list keeps focus in the application.
+Use Up/Down for categories, Left/Right for symbols and PgUp/PgDn for pages.
+Click or use Space, Enter or a number to insert repeatedly. Press Esc to exit
+or start typing letters. Recent symbols are kept only until the engine exits.
+
+### Other commands
 
 Before committing Pinyin, use Left/Right to move by syllable (by code for
 Double Pinyin), Ctrl+Left/Right by letter, and Home/End to jump to either end.
@@ -117,9 +145,16 @@ Fuzzy pinyin is disabled by default. Individual initial/final pairs can be
 enabled for `z/zh`, `c/ch`, `s/sh`, `l/n`, `f/h`, `r/l`, `an/ang`, `en/eng`,
 `in/ing`, `ian/iang`, and `uan/uang`.
 
-The engine applies at most one configured change to a complete input of at
-most four syllables. Exact original spelling remains preferred over a fuzzy
-match. Prefix, jianpin, and arbitrary sentence-path recall are not expanded.
+Contextual ranking remains available for single characters, words, phrases
+and long sentences. Each respelled syllable carries a penalty. Long inputs
+are decoded as typed first; a respelling must improve the sentence enough
+to replace it. Names without context can still turn into common words.
+Enable only the pairs you need.
+
+With or without fuzzy Pinyin, the engine can try a single edit near an
+unsegmentable part of a long sentence. It does not repair an unfinished
+final syllable. After selecting a corrected prefix, use Backspace to recover
+the original keys.
 
 ## Paging And Completion
 
@@ -169,6 +204,10 @@ wait for selection. The completion row may offer a longer Wubi code after
 two or three keys. Wubi selections update the current text context, not
 Pinyin learning. The simplified/traditional shortcut does not change the
 Wubi table. Choosing traditional Chinese in Settings switches to full Pinyin.
+
+Under Keys, disable 五笔上屏 to turn off both unique four-key commits and
+commits triggered by a fifth key. Continue typing an English word or
+confirm the candidate with Space, a digit or punctuation.
 
 ## Custom Phrases
 

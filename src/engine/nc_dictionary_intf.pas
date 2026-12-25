@@ -51,6 +51,18 @@ type
           in the language-model rerank only, not in the immediate choice. }
         function lookup_one_key_completion_extras(const pinyin_prefix: string;
             out results: TncOneKeyCompletionList): Boolean; virtual;
+        { The pool of lookup_one_key_completions as if the offline index held
+          no row of the prefix, and without the dictionary words of
+          weak_weight or less that the user never accepted. The engine asks
+          for it where that index holds only such words and its choice shows
+          nothing (TncEngine.refresh_one_key_completion). }
+        function lookup_one_key_completions_past_weak_index(
+            const pinyin_prefix: string; const weak_weight: Integer;
+            out results: TncOneKeyCompletionList): Boolean; virtual;
+        { The rerank's extras beside that pool, without the same words. }
+        function lookup_one_key_completion_extras_past_weak_index(
+            const pinyin_prefix: string; const weak_weight: Integer;
+            out results: TncOneKeyCompletionList): Boolean; virtual;
         function lookup_long_one_key_completions(const anchor_path: string;
             out results: TncLongOneKeyCompletionList): Boolean; virtual;
         function lookup_long_one_key_completions_by_text(
@@ -200,6 +212,11 @@ type
         { General-text word frequency: 100 * log10(1 + occurrences), or zero. }
         function get_word_frequency_score(const text: string): Integer; virtual;
         function get_conversation_frequency_score(const text: string): Integer; virtual;
+        { How often the general text holds a single character alone, outside
+          the words counted, on the scale of the word frequencies (at least
+          300, about a thousand occurrences, for the rarer characters alike);
+          -1 for a text of more than one character or where nothing tells. }
+        function get_char_alone_score(const text: string): Integer; virtual;
         { Whether a word that crosses the end of the text's first Length(typed)
           characters, which read the typed syllables, reads one of them
           otherwise, where the typed syllable is a reading of the character
@@ -304,6 +321,22 @@ end;
 
 function TncDictionaryProvider.lookup_one_key_completion_extras(
     const pinyin_prefix: string;
+    out results: TncOneKeyCompletionList): Boolean;
+begin
+    SetLength(results, 0);
+    Result := False;
+end;
+
+function TncDictionaryProvider.lookup_one_key_completions_past_weak_index(
+    const pinyin_prefix: string; const weak_weight: Integer;
+    out results: TncOneKeyCompletionList): Boolean;
+begin
+    SetLength(results, 0);
+    Result := False;
+end;
+
+function TncDictionaryProvider.lookup_one_key_completion_extras_past_weak_index(
+    const pinyin_prefix: string; const weak_weight: Integer;
     out results: TncOneKeyCompletionList): Boolean;
 begin
     SetLength(results, 0);
@@ -819,6 +852,11 @@ end;
 function TncDictionaryProvider.get_conversation_frequency_score(const text: string): Integer;
 begin
     Result := 0;
+end;
+
+function TncDictionaryProvider.get_char_alone_score(const text: string): Integer;
+begin
+    Result := -1;
 end;
 
 function TncDictionaryProvider.text_rereads_typed_syllables(const text: string;

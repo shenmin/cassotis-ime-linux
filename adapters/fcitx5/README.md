@@ -17,6 +17,11 @@ engine reconnection. Surrounding text is synchronized with the shared engine
 and participates in the same short-word and long-sentence context-ranking
 stages used through IBus.
 
+Mode selection uses the program name from the input context or, for an
+unnamed terminal, the Terminal capability. The Symbols action and the
+completion key after `u` open the same native candidate panel. The engine
+owns category navigation, repeat insertion and the list of recent symbols.
+
 U/I/V quick-input modes use engine-supplied letter labels, preserving digits
 inside numbers and monetary amounts. The configurable decimal-period behavior
 uses directly typed digit continuity, not a guess from surrounding text.

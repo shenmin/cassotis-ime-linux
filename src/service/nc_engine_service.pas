@@ -9,6 +9,8 @@ interface
 uses
     nc_types,
     nc_engine_contract,
+    nc_program_mode,
+    nc_symbol_picker,
     nc_engine_context,
     nc_engine_intf,
     nc_dictionary_sqlite,
@@ -33,6 +35,8 @@ type
     private
         FContexts: TncEngineContextRegistry;
         FEngine: TncEngine;
+        FProgramModes: TncProgramModeTracker;
+        FSymbols: TncSymbolPicker;
         FStateStore: TncUserDictionary;
         FState: TncEngineState;
         FConfig: TncEngineConfig;
@@ -84,7 +88,7 @@ type
         function ResetContext(const context_id: QWord;
             const generation_id: QWord): Boolean; override;
         function SetActive(const context_id: QWord; const active: Boolean;
-            const generation_id: QWord): Boolean; override;
+            const generation_id: QWord; const program_name: string = ''): Boolean; override;
         function SetSurrounding(const context_id: QWord; const text: string;
             const cursor_offset: Integer; const generation_id: QWord): Boolean;
             override;
@@ -113,6 +117,7 @@ implementation
 
 uses
     SysUtils,
+    Math,
     nc_config,
     nc_custom_phrases,
     nc_pinyin_input_diagnostics,
@@ -159,6 +164,8 @@ var
 begin
     FContexts := TncEngineContextRegistry.Create;
     FEngine := nil;
+    FProgramModes := TncProgramModeTracker.Create;
+    FSymbols := TncSymbolPicker.Create;
     FStateStore := nil;
     FLocalRepair := nil;
     FLocalCompletionHost := nil;
@@ -245,6 +252,8 @@ begin
     FOneKeyRerankHost.Free;
     FLocalCompletionHost.Free;
     FEngine.Free;
+    FSymbols.Free;
+    FProgramModes.Free;
     FBackgroundCharLm := nil;
     FCharLm := nil;
     FLocalRepair := nil;
@@ -261,6 +270,8 @@ begin
     config.pinyin_input_scheme := state.pinyin_scheme;
     config.wubi_mixed := state.wubi_mixed;
     config.wubi_context_order := state.wubi_context_order;
+    config.wubi_auto_commit := state.wubi_auto_commit;
+    config.candidate_reading_hint := state.candidate_reading_hint;
     config.tab_memory := state.tab_memory;
     config.emoji_candidates := state.emoji_candidates;
     config.shuangpin_full_pinyin := state.shuangpin_full_pinyin;
@@ -294,6 +305,10 @@ begin
         (old_state.pinyin_scheme <> new_state.pinyin_scheme) or
         (old_state.wubi_mixed <> new_state.wubi_mixed) or
         (old_state.wubi_context_order <> new_state.wubi_context_order) or
+        (old_state.wubi_auto_commit <> new_state.wubi_auto_commit) or
+        (old_state.candidate_reading_hint <> new_state.candidate_reading_hint) or
+        (old_state.remember_program_mode <> new_state.remember_program_mode) or
+        (old_state.english_programs <> new_state.english_programs) or
         (old_state.tab_memory <> new_state.tab_memory) or
         (old_state.emoji_candidates <> new_state.emoji_candidates) or
         (old_state.shuangpin_full_pinyin <> new_state.shuangpin_full_pinyin) or
@@ -356,6 +371,8 @@ begin
     next_state.pinyin_scheme := engine_config.pinyin_input_scheme;
     next_state.wubi_mixed := engine_config.wubi_mixed;
     next_state.wubi_context_order := engine_config.wubi_context_order;
+    next_state.wubi_auto_commit := engine_config.wubi_auto_commit;
+    next_state.candidate_reading_hint := engine_config.candidate_reading_hint;
     next_state.tab_memory := engine_config.tab_memory;
     next_state.emoji_candidates := engine_config.emoji_candidates;
     next_state.shuangpin_full_pinyin := engine_config.shuangpin_full_pinyin;
@@ -524,6 +541,7 @@ begin
     if FLoadedContextId = context.Id then
         Exit(True);
 
+    FSymbols.close;
     FEngine.Reset;
     FEngine.end_document;
     SetEngineLeftContext(context);
@@ -584,7 +602,7 @@ begin
     if completion.source = okcs_custom_phrase then
         completion.text := nc_custom_phrase_preview(completion.text);
     context.SetCompletion(completion.full_pinyin, completion.text,
-        completion.source = okcs_exact_tail_fallback);
+        completion.source in [okcs_exact_tail_fallback, okcs_symbol_panel]);
 end;
 
 procedure TncEngineService.PopulateResult(const context: TncEngineContext;
@@ -592,6 +610,7 @@ procedure TncEngineService.PopulateResult(const context: TncEngineContext;
 var
     code: string;
     diagnostics: TncPinyinInputDiagnostics;
+    index: Integer;
 begin
     if (context = nil) or (FEngine = nil) then
         Exit;
@@ -637,6 +656,19 @@ begin
             engine_result.first_has_wubi_hint := True;
         end;
     end;
+    engine_result.reading_hint_mask := 0;
+    // Ordinary Pinyin needs no reverse lookup. Loading the shape index here
+    // would stall its first key. Stroke/component results include their own hints.
+    if FState.candidate_reading_hint and (FState.wubi_mixed or FState.fuzzy_pinyin_enabled) then
+        for index := 0 to Min(High(engine_result.candidates), c_max_candidate_page_size - 1) do
+        begin
+            code := FEngine.candidate_reading_hint(engine_result.candidates[index]);
+            if code = '' then Continue;
+            if not engine_result.first_has_wubi_hint and (engine_result.reading_hint_mask = 0) then
+                engine_result.candidates := Copy(context.Candidates);
+            engine_result.candidates[index].comment := code;
+            engine_result.reading_hint_mask := engine_result.reading_hint_mask or (1 shl index);
+        end;
     engine_result.completion_text := context.CompletionText;
     engine_result.completion_is_exact_tail := context.CompletionIsExactTail;
     if engine_result.page_index = 0 then
@@ -730,6 +762,7 @@ function TncEngineService.DestroyContext(const context_id: QWord): Boolean;
 begin
     if FLoadedContextId = context_id then
     begin
+        FSymbols.close;
         FEngine.Reset;
         FLoadedContextId := c_invalid_context_id;
     end;
@@ -751,22 +784,30 @@ begin
         // Framework reset ends the current composition but keeps the same
         // input context alive. Preserve document-local completion evidence;
         // deactivation and context destruction still perform a full reset.
+        FSymbols.close;
         FEngine.Reset(True);
         SetEngineLeftContext(context);
     end;
 end;
 
 function TncEngineService.SetActive(const context_id: QWord;
-    const active: Boolean; const generation_id: QWord): Boolean;
+    const active: Boolean; const generation_id: QWord; const program_name: string): Boolean;
 var
     context: TncEngineContext;
+    next_state: TncEngineState;
 begin
     Result := PrepareContext(context_id, generation_id, context) = 0;
     if not Result then
         Exit;
     context.Active := active;
     if active then
-        Result := ActivateContext(context)
+    begin
+        next_state := FState;
+        next_state.input_mode := FProgramModes.Focus(program_name, FState);
+        if (next_state.input_mode <> FState.input_mode) and not SetState(next_state) then
+            Exit(False);
+        Result := ActivateContext(context);
+    end
     else
     begin
         // IBus may reuse an engine across clients. An old document snapshot
@@ -774,6 +815,7 @@ begin
         context.Reset;
         if FLoadedContextId = context_id then
         begin
+            FSymbols.close;
             FEngine.Reset;
             FLoadedContextId := c_invalid_context_id;
         end;
@@ -812,6 +854,7 @@ var
     dictionary_changed: Boolean;
     phrase: TncCustomPhrase;
 begin
+    if not nc_program_list_valid(state.english_programs) then Exit(False);
     if Length(state.custom_phrases) > c_custom_phrase_max_count then Exit(False);
     for phrase in state.custom_phrases do
         if (nc_custom_phrase_key(phrase.shortcut) = '') or
@@ -848,6 +891,8 @@ begin
         (state.pinyin_scheme <> FState.pinyin_scheme) or
         (state.wubi_mixed <> FState.wubi_mixed) or
         (state.wubi_context_order <> FState.wubi_context_order) or
+        (state.wubi_auto_commit <> FState.wubi_auto_commit) or
+        (state.candidate_reading_hint <> FState.candidate_reading_hint) or
         (state.tab_memory <> FState.tab_memory) or
         (state.emoji_candidates <> FState.emoji_candidates) or
         (state.shuangpin_full_pinyin <> FState.shuangpin_full_pinyin) or
@@ -883,11 +928,14 @@ begin
     end;
     FConfig := FEngine.Config;
     if dictionary_changed then RefreshBackgroundCharLm;
+    if state.remember_program_mode <> FState.remember_program_mode then
+        FProgramModes.ClearRememberedModes;
     FState := state;
     FState.custom_phrases := Copy(state.custom_phrases);
     if clear_compositions then
     begin
         FContexts.ClearCompositions;
+        FSymbols.close;
         FLoadedContextId := c_invalid_context_id;
     end;
     Result := True;
@@ -997,6 +1045,35 @@ begin
     end;
     if Result.error_code <> 0 then
         Exit;
+    if (key_event.special_key = sk_symbol_panel) and not key_event.is_release then
+    begin
+        if not context.Active or not ActivateContext(context) then Exit;
+        context.CancelModifierShortcut;
+        context.TypedDigit := #0;
+        context.OneKeyRerankPending := False;
+        context.LongCompletionPending := False;
+        FSymbols.open(FState);
+        Result.handled := True;
+        FSymbols.render(Result);
+        Exit;
+    end;
+    if (FLoadedContextId = context_id) and FSymbols.active then
+    begin
+        if key_event.is_release or (key_event.special_key in [sk_shift, sk_control, sk_alt, sk_super]) then
+            Exit;
+        if FSymbols.process(key_event, engine_commit_text) then
+        begin
+            Result.handled := True;
+            if (engine_commit_text <> '') and FEngine.process_panel_symbol(engine_commit_text) then
+            begin
+                FSymbols.remember(engine_commit_text);
+                FEngine.commit_text(Result.commit_text);
+                SyncContext(context);
+            end;
+            if FSymbols.active then FSymbols.render(Result) else PopulateResult(context, Result);
+            Exit;
+        end;
+    end;
     if (key_event.special_key = sk_select_unlabelled_row) and
         (key_event.is_release or key_event.is_repeat or (key_event.modifiers <> []) or
         (key_event.text <> '') or (FLoadedContextId <> context_id) or
@@ -1171,6 +1248,15 @@ begin
                 Result.commit_text := engine_commit_text;
         end;
         SyncStateFromEngine;
+        if Result.handled and FEngine.symbol_panel_requested then
+        begin
+            context.OneKeyRerankPending := False;
+            context.LongCompletionPending := False;
+            SyncContext(context);
+            FSymbols.open(FState);
+            FSymbols.render(Result);
+            Exit;
+        end;
         PopulateResult(context, Result);
         context.LongCompletionPending := False;
         context.OneKeyRerankPending := QueueOneKeyRerank(context);

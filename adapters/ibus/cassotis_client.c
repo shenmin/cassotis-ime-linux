@@ -408,9 +408,19 @@ gboolean cassotis_client_set_active(CassotisClient *client,
                                     gboolean active,
                                     GError **error)
 {
+    return cassotis_client_set_active_program(client, context_id, generation_id, active, NULL, error);
+}
+
+gboolean cassotis_client_set_active_program(CassotisClient *client,
+                                            guint64 context_id,
+                                            guint64 generation_id,
+                                            gboolean active,
+                                            const gchar *program,
+                                            GError **error)
+{
     guint64 request_id = client->next_request_id++;
     GByteArray *request = cassotis_protocol_build_set_active_request(
-        request_id, context_id, generation_id, active);
+        request_id, context_id, generation_id, active, program);
     GByteArray *response = NULL;
     gboolean success = exchange(client, request, CASSOTIS_MESSAGE_SET_ACTIVE,
                                 request_id, context_id, generation_id,

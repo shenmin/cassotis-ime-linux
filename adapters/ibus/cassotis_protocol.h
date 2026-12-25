@@ -7,7 +7,8 @@ G_BEGIN_DECLS
 
 #define CASSOTIS_IPC_HEADER_SIZE 44U
 #define CASSOTIS_IPC_MAX_PAYLOAD (16U * 1024U * 1024U)
-#define CASSOTIS_CUSTOM_PHRASES_MAX_JSON (CASSOTIS_IPC_MAX_PAYLOAD - 1024U)
+#define CASSOTIS_CUSTOM_PHRASES_MAX_JSON (CASSOTIS_IPC_MAX_PAYLOAD - 2048U)
+#define CASSOTIS_PROGRAM_LIST_BYTES 1024U
 #define CASSOTIS_IPC_FLAG_RESPONSE 0x00000001U
 #define CASSOTIS_IPC_FLAG_ERROR 0x00000002U
 #define CASSOTIS_MARKDOWN_ASCII_SYMBOLS "-#*+_=`~[]<>|@"
@@ -88,7 +89,8 @@ typedef enum {
     CASSOTIS_KEY_F23 = 46,
     CASSOTIS_KEY_F24 = 47,
     CASSOTIS_KEY_SELECT_RAW_INPUT = 48,
-    CASSOTIS_KEY_SELECT_UNLABELLED_ROW = 49
+    CASSOTIS_KEY_SELECT_UNLABELLED_ROW = 49,
+    CASSOTIS_KEY_SYMBOL_PANEL = 50
 } CassotisSpecialKey;
 
 typedef enum {
@@ -205,6 +207,8 @@ typedef struct {
     CassotisPinyinScheme pinyin_scheme;
     gboolean wubi_mixed, wubi_context_order, tab_memory;
     gboolean emoji_candidates, shuangpin_full_pinyin;
+    gboolean wubi_auto_commit, candidate_reading_hint, remember_program_mode;
+    gchar english_programs[CASSOTIS_PROGRAM_LIST_BYTES + 1U];
     gboolean fuzzy_pinyin_enabled;
     guint32 fuzzy_pinyin_rules;
     gboolean full_width_mode;
@@ -229,6 +233,7 @@ typedef struct {
     gint32 dictionary_weight;
     gboolean has_dictionary_weight;
     gboolean has_wubi_hint;
+    gboolean has_reading_hint;
     gboolean has_quick_hint;
     gboolean deletable;
 } CassotisCandidate;
@@ -238,6 +243,7 @@ typedef struct {
     CassotisCandidateSelectionKind selection_kind;
     gboolean async_pending;
     gboolean completion_is_exact_tail;
+    gboolean symbol_panel;
     gchar *raw_input_candidate;
     gboolean raw_input_selected;
     gchar *commit_text;
@@ -275,7 +281,8 @@ GByteArray *cassotis_protocol_build_set_active_request(
     guint64 request_id,
     guint64 context_id,
     guint64 generation_id,
-    gboolean active);
+    gboolean active,
+    const gchar *program);
 
 GByteArray *cassotis_protocol_build_set_surrounding_request(
     guint64 request_id,

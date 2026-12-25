@@ -106,6 +106,10 @@ static void print_state(const CassotisEngineState *state)
     g_print("tab_memory=%u\n", (guint)state->tab_memory);
     g_print("emoji_candidates=%u\n", (guint)state->emoji_candidates);
     g_print("shuangpin_full_pinyin=%u\n", (guint)state->shuangpin_full_pinyin);
+    g_print("wubi_auto_commit=%u\n", (guint)state->wubi_auto_commit);
+    g_print("candidate_reading_hint=%u\n", (guint)state->candidate_reading_hint);
+    g_print("remember_program_mode=%u\n", (guint)state->remember_program_mode);
+    g_print("english_programs=%s\n", state->english_programs);
 }
 
 static void print_usage(const gchar *program_name)
@@ -117,7 +121,7 @@ static void print_usage(const gchar *program_name)
         "       [PAGE_KEYS COMPLETION_KEY [PAGE_SIZE DEBUG] "
         "INPUT_KEY INPUT_MOD PUNCT_KEY PUNCT_MOD "
         "DICT_KEY DICT_MOD WIDTH_KEY WIDTH_MOD SETTINGS_KEY SETTINGS_MOD "
-        "[DISABLED_MASK [DECIMAL_PERIOD [AUTO_ENGLISH ASCII_SYMBOLS [LAYOUT [SECOND_THIRD_KEYS [SELECT_CHARACTER_KEYS [WUBI_MIXED WUBI_CONTEXT_ORDER]]]]]]]]\n"
+        "[DISABLED_MASK [DECIMAL_PERIOD [AUTO_ENGLISH ASCII_SYMBOLS [LAYOUT [SECOND_THIRD_KEYS [SELECT_CHARACTER_KEYS [WUBI_MIXED WUBI_CONTEXT_ORDER [TAB_MEMORY [EMOJI SHOW_PINYIN [WUBI_AUTO_COMMIT READING_HINT REMEMBER_MODE ENGLISH_PROGRAMS]]]]]]]]]]]\n"
         "  %s ping\n"
         "  %s clear-user-dictionary\n"
         "  %s shutdown\n",
@@ -192,7 +196,7 @@ int main(int argc, char **argv)
             print_state(&state);
     } else if ((g_strcmp0(argv[1], "set-state") == 0 || preferences) &&
                (argc == 9 || argc == 21 || argc == 23 || argc == 24 ||
-                argc == 25 || argc == 27 || argc == 28 || argc == 29 || argc == 30 || argc == 32 || argc == 33 || argc == 35)) {
+                argc == 25 || argc == 27 || argc == 28 || argc == 29 || argc == 30 || argc == 32 || argc == 33 || argc == 35 || argc == 39)) {
         cassotis_engine_state_init_defaults(&state);
         if (!cassotis_client_get_state(&client, &state, &error))
             goto done;
@@ -347,7 +351,7 @@ int main(int argc, char **argv)
             }
             state.tab_memory = enabled != 0;
         }
-        if (argc == 35) {
+        if (argc >= 35) {
             guint32 emoji, full;
             if (!parse_uint(argv[33], 1, &emoji) || !parse_uint(argv[34], 1, &full)) {
                 g_set_error_literal(&error, cassotis_client_error_quark(), 1, "invalid candidate display settings");
@@ -355,6 +359,19 @@ int main(int argc, char **argv)
             }
             state.emoji_candidates = emoji != 0;
             state.shuangpin_full_pinyin = full != 0;
+        }
+        if (argc == 39) {
+            guint32 automatic, hint, remember;
+            if (!parse_uint(argv[35], 1, &automatic) || !parse_uint(argv[36], 1, &hint) ||
+                !parse_uint(argv[37], 1, &remember) || strlen(argv[38]) > CASSOTIS_PROGRAM_LIST_BYTES ||
+                !g_utf8_validate(argv[38], -1, NULL) || strpbrk(argv[38], "\r\n\t")) {
+                g_set_error_literal(&error, cassotis_client_error_quark(), 1, "invalid program or candidate settings");
+                goto done;
+            }
+            state.wubi_auto_commit = automatic != 0;
+            state.candidate_reading_hint = hint != 0;
+            state.remember_program_mode = remember != 0;
+            g_strlcpy(state.english_programs, argv[38], sizeof(state.english_programs));
         }
         if (state.wubi_mixed) {
             state.pinyin_scheme = CASSOTIS_PINYIN_FULL;

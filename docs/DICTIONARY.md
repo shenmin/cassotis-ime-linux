@@ -1,10 +1,10 @@
 # Dictionary And Ranking Boundary
 
-Cassotis IME for Linux v2.12.0 uses the v2.12.0 releases of
+Cassotis IME for Linux v2.13.0 uses the v2.13.0 releases of
 [Cassotis IME](https://github.com/shenmin/cassotis-ime) and
 [Cassotis Lexicon](https://github.com/shenmin/cassotis-lexicon).
-The frozen releases are [v2.12.0](https://github.com/shenmin/cassotis-ime/releases/tag/v2.12.0)
-(engine) and [v2.12.0](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.12.0)
+The frozen releases are [v2.13.0](https://github.com/shenmin/cassotis-ime/releases/tag/v2.13.0)
+(engine) and [v2.13.0](https://github.com/shenmin/cassotis-lexicon/releases/tag/v2.13.0)
 (lexicon).
 Base dictionaries are read-only. Learning, preferences, and completion feedback
 are stored separately in a per-user SQLite database shared by IBus and Fcitx 5.
@@ -13,16 +13,16 @@ are stored separately in a per-user SQLite database shared by IBus and Fcitx 5.
 
 - Current schema: `24`; minimum readable schema: `18`.
 - Simplified database SHA-256:
-  `467855a6b304cb0e68939a9c3f53ba40437a13a7396c985e10ca35326a7def92`.
+  `3ab33f82b894f1f8d220ea8c8d6d8c6f1850a8ac76d4c0eb01abf545d39edc94`.
 - Traditional database SHA-256:
-  `41a62f060ccf952fb284662528f7099ce859b074aa42e2865843381617cee644`.
-- Simplified base: 276,919 rows, including 24,163 single-character rows and
-  252,756 multi-character rows.
-- Traditional base: 279,700 rows, including 24,353 single-character rows and
-  255,347 multi-character rows.
-- Simplified/traditional short-query promotion rows: 991 / 1,309.
-- Simplified/traditional word-frequency rows: 214,204 / 216,096.
-- Simplified/traditional conversation-frequency rows: 117,136 / 117,827.
+  `7a37ff07a84b610cc514d119b7c5f37c2a149d10250073820638e00b87f734a7`.
+- Simplified base: 279,561 rows, including 24,163 single-character rows and
+  255,398 multi-character rows.
+- Traditional base: 282,342 rows, including 24,353 single-character rows and
+  257,989 multi-character rows.
+- Simplified/traditional short-query promotion rows: 1,003 / 1,323.
+- Simplified/traditional word-frequency rows: 216,766 / 218,658.
+- Simplified/traditional conversation-frequency rows: 119,339 / 120,030.
 - Simplified/traditional LM-transition rows: 904,782 / 833,713.
 - Simplified/traditional completion-competition rows: 42,453 / 42,448.
 - Simplified/traditional completion pair-audit rows: 4,379 / 4,379.
@@ -41,7 +41,7 @@ not counts of unique words. The schema version is stored in
 `meta(key = 'schema_version')`. SQLite text is UTF-8.
 
 Older supported schemas remain readable with their available optional signals;
-they do not provide the complete v2.12.0 behavior. Release dictionaries must
+they do not provide the complete v2.13.0 behavior. Release dictionaries must
 include nonempty short-query promotion, word-frequency and conversation-frequency tables as well as
 all other required data. Staging rejects missing tables or active journals.
 Promotion entries are checked against the corresponding words and base weights
@@ -86,16 +86,19 @@ treated as evidence against a word.
 3. Keep short exact-input and long-sentence search distinct. Apply fixed exact
    preferences and user choices only where their matching rules permit.
 4. Use one local character language model for sentence choice, short-word
-   context ranking, completion, and pinyin-constrained correction. Nine compact
+   context ranking, completion, and pinyin-constrained correction. Ten compact
    generated ranking units combine its scores with the relevant lexical,
    path, or completion evidence. The previous separate neural generators,
    repair graphs, and layered residual rankers are no longer runtime assets.
 5. For three-to-five-syllable input without an exact entry, score complete
-   phrase drafts and correct aligned homophones with the same model. An
+   phrase drafts and correct aligned homophones with the same model. A
+   dedicated decision tree rejects combinations with weak support. An
    explicit selection can be learned; generating a draft alone does not add
    it to the user dictionary.
 6. Return the ordered candidate list and a separate one-key completion.
    Keep selection indices, paging, and committed text consistent after repair.
+   A corrected prefix consumes the original keystrokes, including a swap
+   across a word boundary. Backspace restores the typed sequence.
 
 The model is loaded asynchronously and shared by foreground ranking and
 background completion. Invalid or unavailable model data must not block

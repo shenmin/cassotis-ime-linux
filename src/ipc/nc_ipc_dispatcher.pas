@@ -86,6 +86,7 @@ procedure TncIpcDispatcher.DispatchRequest(const request: TncIpcEnvelope;
     out response: TncIpcEnvelope);
 var
     active: Boolean;
+    program_name: string;
     surrounding_text: string;
     cursor_offset: Integer;
     key_event: TncKeyEvent;
@@ -153,14 +154,14 @@ begin
         imt_set_active:
             begin
                 if not nc_try_decode_set_active_payload(request.payload, active,
-                    payload_error) then
+                    program_name, payload_error) then
                 begin
                     SetErrorResponse(request, response,
                         c_ipc_dispatch_error_invalid_payload, payload_error);
                     Exit;
                 end;
                 operation_succeeded := FEngine.SetActive(request.context_id,
-                    active, request.generation_id);
+                    active, request.generation_id, program_name);
                 if not operation_succeeded then
                     SetErrorResponse(request, response,
                         c_ipc_dispatch_error_operation_failed,

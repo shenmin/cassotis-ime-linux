@@ -9,7 +9,7 @@
 #define CASSOTIS_ENGINE_STATE_SHORTCUTS_SCHEMA 3U
 #define CASSOTIS_ENGINE_STATE_DEBUG_SCHEMA 4U
 #define CASSOTIS_ENGINE_STATE_DECIMAL_SCHEMA 6U
-#define CASSOTIS_ENGINE_STATE_SCHEMA 13U
+#define CASSOTIS_ENGINE_STATE_SCHEMA 14U
 #define CASSOTIS_MIN_PAGE_SIZE 3U
 #define CASSOTIS_DEFAULT_PAGE_SIZE 9U
 #define CASSOTIS_MAX_PAGE_SIZE 9U
@@ -33,10 +33,12 @@
 #define CASSOTIS_ENGINE_RESULT_FLAG_UNLABELLED 0x08U
 #define CASSOTIS_ENGINE_RESULT_FLAG_RAW_SELECTED 0x10U
 #define CASSOTIS_ENGINE_RESULT_FLAG_FIRST_WUBI_HINT 0x20U
+#define CASSOTIS_ENGINE_RESULT_FLAG_SYMBOL_PANEL 0x40U
 #define CASSOTIS_ENGINE_RESULT_KNOWN_FLAGS \
     (CASSOTIS_ENGINE_RESULT_FLAG_ASYNC_PENDING | CASSOTIS_ENGINE_RESULT_FLAG_EXACT_TAIL | \
      CASSOTIS_ENGINE_RESULT_FLAG_LETTER_KEYS | CASSOTIS_ENGINE_RESULT_FLAG_UNLABELLED | \
-     CASSOTIS_ENGINE_RESULT_FLAG_RAW_SELECTED | CASSOTIS_ENGINE_RESULT_FLAG_FIRST_WUBI_HINT)
+     CASSOTIS_ENGINE_RESULT_FLAG_RAW_SELECTED | CASSOTIS_ENGINE_RESULT_FLAG_FIRST_WUBI_HINT | \
+     CASSOTIS_ENGINE_RESULT_FLAG_SYMBOL_PANEL)
 #define CASSOTIS_SHORTCUT_KNOWN_MODIFIERS                               \
     (CASSOTIS_MODIFIER_SHIFT | CASSOTIS_MODIFIER_CONTROL |             \
      CASSOTIS_MODIFIER_ALT)
@@ -60,6 +62,12 @@ void cassotis_engine_state_init_defaults(CassotisEngineState *state)
     state->wubi_context_order = TRUE;
     state->tab_memory = TRUE;
     state->emoji_candidates = TRUE;
+    state->wubi_auto_commit = TRUE;
+    state->candidate_reading_hint = TRUE;
+    g_strlcpy(state->english_programs,
+              "@terminal,gnome-terminal,gnome-terminal-server,gnome-console,kgx,"
+              "org.gnome.Console,ptyxis,konsole,xfce4-terminal,xterm,kitty,alacritty,wezterm-gui,foot,ghostty",
+              sizeof(state->english_programs));
     state->punctuation_full_width = TRUE;
     state->decimal_period_after_digit = TRUE;
     state->auto_english = TRUE;
@@ -237,14 +245,28 @@ GByteArray *cassotis_protocol_build_empty_request(
                        NULL);
 }
 
+static gboolean valid_program_text(const gchar *text)
+{
+    if (strlen(text) > CASSOTIS_PROGRAM_LIST_BYTES || !g_utf8_validate(text, -1, NULL))
+        return FALSE;
+    for (const gchar *p = text; *p; ++p)
+        if ((guchar)*p < 0x20)
+            return FALSE;
+    return TRUE;
+}
+
 GByteArray *cassotis_protocol_build_set_active_request(
     guint64 request_id,
     guint64 context_id,
     guint64 generation_id,
-    gboolean active)
+    gboolean active,
+    const gchar *program)
 {
-    GByteArray *payload = new_payload();
+    gboolean named = active && program && *program && valid_program_text(program);
+    GByteArray *payload = named ? new_payload_with_schema(2) : new_payload();
     append_u8(payload, active ? 1 : 0);
+    if (named)
+        append_string(payload, program);
     return build_frame(CASSOTIS_MESSAGE_SET_ACTIVE, request_id, context_id,
                        generation_id, payload);
 }
@@ -331,6 +353,10 @@ GByteArray *cassotis_protocol_build_set_state_request(
     append_u8(payload, state->tab_memory ? 1 : 0);
     append_u8(payload, (state->emoji_candidates ? 1 : 0) |
                        (state->shuangpin_full_pinyin ? 2 : 0));
+    append_u8(payload, (state->wubi_auto_commit ? 1U : 0U) |
+                       (state->candidate_reading_hint ? 2U : 0U) |
+                       (state->remember_program_mode ? 4U : 0U));
+    append_string(payload, state->english_programs);
     return build_frame(CASSOTIS_MESSAGE_SET_STATE, request_id, 0, 0,
                        payload);
 }
@@ -629,8 +655,10 @@ gboolean cassotis_protocol_decode_engine_result(
         !reader_string(&reader, &result->error_text) ||
         !reader_u32(&reader, &candidate_count))
         goto fail;
-    if (schema > 3 || handled > 1 || reserved16 != 0 ||
+    if (schema > 4 || handled > 1 || (schema < 4 && reserved16 != 0) ||
+        (reserved16 >> MIN(candidate_count, CASSOTIS_MAX_PAGE_SIZE)) != 0 ||
         (schema < 2 && (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_RAW_SELECTED)) ||
+        (schema < 4 && (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_SYMBOL_PANEL)) ||
         (result_flags & (CASSOTIS_ENGINE_RESULT_FLAG_LETTER_KEYS |
                          CASSOTIS_ENGINE_RESULT_FLAG_UNLABELLED)) ==
             (CASSOTIS_ENGINE_RESULT_FLAG_LETTER_KEYS |
@@ -645,6 +673,7 @@ gboolean cassotis_protocol_decode_engine_result(
         (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_ASYNC_PENDING) != 0;
     result->completion_is_exact_tail =
         (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_EXACT_TAIL) != 0;
+    result->symbol_panel = (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_SYMBOL_PANEL) != 0;
     result->raw_input_selected =
         (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_RAW_SELECTED) != 0;
     result->selection_kind = (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_LETTER_KEYS)
@@ -678,6 +707,7 @@ gboolean cassotis_protocol_decode_engine_result(
         }
         candidate->has_dictionary_weight = has_weight != 0;
         candidate->has_quick_hint = source == 2;
+        candidate->has_reading_hint = index < CASSOTIS_MAX_PAGE_SIZE && (reserved16 & (1U << index));
         candidate->has_wubi_hint = source == 3 ||
             (index == 0 && (result_flags & CASSOTIS_ENGINE_RESULT_FLAG_FIRST_WUBI_HINT) != 0);
         candidate->deletable = deletable != 0;
@@ -741,6 +771,7 @@ gboolean cassotis_protocol_decode_engine_state(
     guint8 second_third_candidate_keys = CASSOTIS_SECOND_THIRD_NONE;
     guint8 select_character_keys = CASSOTIS_SELECT_CHARACTER_NONE;
     guint8 wubi_flags = 2, tab_memory = 1, display_flags = 1;
+    guint8 options = 3;
     guint8 reserved_byte;
     guint16 reserved;
 
@@ -804,6 +835,17 @@ gboolean cassotis_protocol_decode_engine_state(
         return FALSE;
     if (schema >= 13 && !reader_u8(&reader, &display_flags))
         return FALSE;
+    if (schema >= 14) {
+        gchar *programs = NULL;
+        if (!reader_u8(&reader, &options) || !reader_string(&reader, &programs))
+            return FALSE;
+        gboolean valid = options <= 7 && valid_program_text(programs);
+        if (valid)
+            g_strlcpy(state->english_programs, programs, sizeof(state->english_programs));
+        g_free(programs);
+        if (!valid)
+            return set_reader_error(&reader, "invalid program or candidate settings");
+    }
     if (input_mode > CASSOTIS_INPUT_ENGLISH ||
         dictionary_variant > CASSOTIS_DICTIONARY_TRADITIONAL ||
         pinyin_scheme > CASSOTIS_PINYIN_ZHINENGABC ||
@@ -842,6 +884,9 @@ gboolean cassotis_protocol_decode_engine_state(
     state->tab_memory = tab_memory != 0;
     state->emoji_candidates = (display_flags & 1) != 0;
     state->shuangpin_full_pinyin = (display_flags & 2) != 0;
+    state->wubi_auto_commit = (options & 1) != 0;
+    state->candidate_reading_hint = (options & 2) != 0;
+    state->remember_program_mode = (options & 4) != 0;
     state->fuzzy_pinyin_enabled =
         (flags & CASSOTIS_STATE_FLAG_FUZZY_PINYIN_ENABLED) != 0;
     state->fuzzy_pinyin_rules = fuzzy_rules;

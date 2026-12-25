@@ -37,11 +37,16 @@ clear that input continuity. See [configuration](../../CONFIGURATION.md) /
 [Chinese](../../CONFIGURATION.CN.md) for the shortcuts and decimal setting.
 
 IBus properties expose input mode, punctuation, character width, a pinyin
-scheme submenu, and a controlled fuzzy-pinyin submenu. The fuzzy menu keeps a
+scheme submenu, a fuzzy-pinyin submenu and a symbol picker. The fuzzy menu keeps a
 separate master switch and eleven independently selectable rules; first-time
 enablement selects a conservative default set. All state changes are sent to
 the engine and persisted rather than being implemented as adapter-side
 candidate logic.
+
+When available, `focus-in-id` supplies a toolkit-qualified application name.
+Unnamed terminal fields may use the `@terminal` rule. Other anonymous clients
+share one ordinary mode. The symbol picker uses the lookup table and auxiliary
+text; no new window takes focus from the target application.
 
 The installed component exposes `cassotis-settings` through IBus's standard
 setup entry and the `ibus-setup-cassotis.desktop` launcher required by GNOME's
