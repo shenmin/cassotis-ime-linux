@@ -255,7 +255,7 @@ type
         // takes its letters for, and what follows it. Appended last.
         okcs_syllable_completion,
         // The Tab area of u mode opening the symbol picker (an action, no text).
-        // Appended last; name it in tests/nc_tab_typing_runner.dpr as well.
+        // Appended last to preserve existing source IDs.
         okcs_symbol_panel
     );
 

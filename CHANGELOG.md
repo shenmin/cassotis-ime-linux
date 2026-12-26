@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.13.0 - Unreleased
+## 2.13.0 - 2026-12-26
 
 - Keep the language model active with fuzzy Pinyin. Correct a mistyped key in long inputs and preserve the original keys when undoing a prefix selection.
 - Filter unlikely three- to five-syllable phrases, refine ambiguous syllable splits and recover completions behind weak prefix matches.
