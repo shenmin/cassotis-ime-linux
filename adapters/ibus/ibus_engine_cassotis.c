@@ -673,7 +673,7 @@ static guint32 translate_modifiers(guint state)
         result |= CASSOTIS_MODIFIER_CONTROL;
     if ((state & IBUS_MOD1_MASK) != 0)
         result |= CASSOTIS_MODIFIER_ALT;
-    if ((state & IBUS_SUPER_MASK) != 0)
+    if ((state & (IBUS_SUPER_MASK | IBUS_MOD4_MASK)) != 0)
         result |= CASSOTIS_MODIFIER_SUPER;
     if ((state & IBUS_LOCK_MASK) != 0)
         result |= CASSOTIS_MODIFIER_CAPS_LOCK;
